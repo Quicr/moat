@@ -37,6 +37,26 @@ pub struct Room {
     pub visibility: RoomVisibility,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Namespace scopes minted into tokens for this room. Empty means the
+    /// room is authorized for `namespace_prefix` only.
+    #[sqlx(skip)]
+    pub scopes: Vec<RoomScope>,
+}
+
+/// Which MoQT operations a room scope admits, before the member's role is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, ToSchema)]
+#[sqlx(type_name = "scope_access", rename_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum ScopeAccess {
+    PubSub,
+    Publish,
+    Subscribe,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize, ToSchema)]
+pub struct RoomScope {
+    pub namespace_prefix: String,
+    pub access: ScopeAccess,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, ToSchema)]

@@ -744,6 +744,16 @@
           "namespace_prefix": {
             "type": "string"
           },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/RoomScopeRequest"
+            },
+            "description": "Namespace prefixes tokens for this room are scoped to. When omitted,\ntokens cover `namespace_prefix` only."
+          },
           "visibility": {
             "oneOf": [
               {
@@ -898,7 +908,8 @@
           "namespace_prefix",
           "visibility",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "scopes"
         ],
         "properties": {
           "created_at": {
@@ -914,6 +925,13 @@
           },
           "namespace_prefix": {
             "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoomScope"
+            },
+            "description": "Namespace scopes minted into tokens for this room. Empty means the\nroom is authorized for `namespace_prefix` only."
           },
           "updated_at": {
             "type": "string",
@@ -955,12 +973,58 @@
           }
         }
       },
+      "RoomScope": {
+        "type": "object",
+        "required": [
+          "namespace_prefix",
+          "access"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/ScopeAccess"
+          },
+          "namespace_prefix": {
+            "type": "string"
+          }
+        }
+      },
+      "RoomScopeRequest": {
+        "type": "object",
+        "required": [
+          "namespace_prefix"
+        ],
+        "properties": {
+          "access": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ScopeAccess",
+                "description": "Defaults to `pubsub`."
+              }
+            ]
+          },
+          "namespace_prefix": {
+            "type": "string"
+          }
+        }
+      },
       "RoomVisibility": {
         "type": "string",
         "enum": [
           "public",
           "authenticated",
           "private"
+        ]
+      },
+      "ScopeAccess": {
+        "type": "string",
+        "description": "Which MoQT operations a room scope admits, before the member's role is applied.",
+        "enum": [
+          "pubsub",
+          "publish",
+          "subscribe"
         ]
       },
       "TokenRole": {

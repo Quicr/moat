@@ -16,10 +16,10 @@ use uuid::Uuid;
 
 use anyhow::Context;
 
-use crate::db::{self, RoomVisibility};
+use crate::db::{self, RoomScope, RoomVisibility, ScopeAccess};
 use crate::error::AppError;
 use crate::routes::auth::{self, AuthUser};
-use crate::token::{MintRequest, TokenRole};
+use crate::token::{MintRequest, MintScope, MintedToken, TokenRole};
 use crate::AppState;
 use chrono::Utc;
 
@@ -108,30 +108,16 @@ pub async fn mint_token(
 
     let token_role = resolve_role(body.role, member_role)?;
 
-    let namespace_parts: Vec<&[u8]> = room
-        .namespace_prefix
-        .split('/')
-        .map(|s| s.as_bytes())
-        .collect();
-
-    let minted = state.minter.mint(&MintRequest {
-        subject: &user.email,
-        namespace_parts: &namespace_parts,
-        role: token_role,
-        lifetime_secs: state.config.token_lifetime_secs,
-    })?;
-
+    let (minted, scopes) = mint_for_room(&state, &room, &user.email, token_role)?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
-
-    let actions = token_role_actions(token_role);
 
     Ok(Json(MintTokenResponse {
         token: minted.token,
         expires_at,
-        scopes: vec![MintTokenScope {
-            actions,
-            namespace: room.namespace_prefix,
-        }],
+        scopes: scopes
+            .into_iter()
+            .map(|(actions, namespace)| MintTokenScope { actions, namespace })
+            .collect(),
         dpop: false,
     }))
 }
@@ -219,32 +205,73 @@ pub async fn mint_anonymous(
     };
     db::add_room_member(state.db.pool(), room.id, user.id, member_role).await?;
 
-    let namespace_parts: Vec<&[u8]> = room
-        .namespace_prefix
-        .split('/')
-        .map(|s| s.as_bytes())
-        .collect();
-
-    let minted = state.minter.mint(&MintRequest {
-        subject: &user.email,
-        namespace_parts: &namespace_parts,
-        role: token_role,
-        lifetime_secs: state.config.token_lifetime_secs,
-    })?;
-
+    let (minted, scopes) = mint_for_room(&state, &room, &user.email, token_role)?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
-
-    let actions = token_role_actions(token_role);
 
     Ok(Json(AnonTokenResponse {
         token: minted.token,
         expires_at,
-        scopes: vec![AnonTokenScope {
-            actions,
-            namespace: room.namespace_prefix,
-        }],
+        scopes: scopes
+            .into_iter()
+            .map(|(actions, namespace)| AnonTokenScope { actions, namespace })
+            .collect(),
         dpop: false,
     }))
+}
+
+/// Actions and namespace of one scope a minted token grants.
+type GrantedScope = (Vec<String>, String);
+
+/// Mint a token for every scope of `room`, limited by `role`. Returns the
+/// token and, per granted scope, its actions and namespace for the response.
+fn mint_for_room(
+    state: &AppState,
+    room: &db::Room,
+    subject: &str,
+    role: TokenRole,
+) -> Result<(MintedToken, Vec<GrantedScope>), AppError> {
+    let room_scopes = effective_scopes(room);
+    let mint_scopes: Vec<MintScope> = room_scopes
+        .iter()
+        .map(|s| MintScope {
+            namespace_parts: s.namespace_prefix.split('/').map(str::as_bytes).collect(),
+            publish: matches!(s.access, ScopeAccess::PubSub | ScopeAccess::Publish),
+            subscribe: matches!(s.access, ScopeAccess::PubSub | ScopeAccess::Subscribe),
+        })
+        .collect();
+
+    let minted = state.minter.mint(&MintRequest {
+        subject,
+        scopes: &mint_scopes,
+        role,
+        lifetime_secs: state.config.token_lifetime_secs,
+    })?;
+
+    let granted = room_scopes
+        .iter()
+        .zip(&mint_scopes)
+        .filter_map(|(rs, ms)| {
+            let actions = scope_actions(
+                ms.publish && role.can_publish(),
+                ms.subscribe && role.can_subscribe(),
+            );
+            (!actions.is_empty()).then(|| (actions, rs.namespace_prefix.clone()))
+        })
+        .collect();
+
+    Ok((minted, granted))
+}
+
+/// The room's explicit scopes, or its `namespace_prefix` as a single pubsub scope.
+fn effective_scopes(room: &db::Room) -> Vec<RoomScope> {
+    if room.scopes.is_empty() {
+        vec![RoomScope {
+            namespace_prefix: room.namespace_prefix.clone(),
+            access: ScopeAccess::PubSub,
+        }]
+    } else {
+        room.scopes.clone()
+    }
 }
 
 /// Look up a room by UUID or by name.
@@ -288,12 +315,20 @@ fn resolve_role(
     Ok(effective)
 }
 
+#[cfg(test)]
 fn token_role_actions(role: TokenRole) -> Vec<String> {
-    match role {
-        TokenRole::PubSub => vec!["publish".into(), "subscribe".into()],
-        TokenRole::Publisher => vec!["publish".into()],
-        TokenRole::Subscriber => vec!["subscribe".into()],
+    scope_actions(role.can_publish(), role.can_subscribe())
+}
+
+fn scope_actions(publish: bool, subscribe: bool) -> Vec<String> {
+    let mut actions = Vec::new();
+    if publish {
+        actions.push("publish".into());
     }
+    if subscribe {
+        actions.push("subscribe".into());
+    }
+    actions
 }
 
 #[cfg(test)]
@@ -379,6 +414,52 @@ mod tests {
     fn subscriber_has_subscribe_only() {
         let actions = token_role_actions(TokenRole::Subscriber);
         assert_eq!(actions, vec!["subscribe"]);
+    }
+
+    // --- effective_scopes / scope_actions ---
+
+    fn room_with(scopes: Vec<RoomScope>) -> db::Room {
+        db::Room {
+            id: Uuid::new_v4(),
+            name: "r".into(),
+            namespace_prefix: "app/r".into(),
+            visibility: RoomVisibility::Public,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            scopes,
+        }
+    }
+
+    #[test]
+    fn room_without_scopes_uses_namespace_prefix() {
+        let scopes = effective_scopes(&room_with(vec![]));
+        assert_eq!(scopes.len(), 1);
+        assert_eq!(scopes[0].namespace_prefix, "app/r");
+        assert_eq!(scopes[0].access, ScopeAccess::PubSub);
+    }
+
+    #[test]
+    fn room_with_scopes_ignores_namespace_prefix() {
+        let scopes = effective_scopes(&room_with(vec![
+            RoomScope {
+                namespace_prefix: "app/chat/r".into(),
+                access: ScopeAccess::PubSub,
+            },
+            RoomScope {
+                namespace_prefix: "app/dir".into(),
+                access: ScopeAccess::Subscribe,
+            },
+        ]));
+        let prefixes: Vec<&str> = scopes.iter().map(|s| s.namespace_prefix.as_str()).collect();
+        assert_eq!(prefixes, vec!["app/chat/r", "app/dir"]);
+    }
+
+    #[test]
+    fn scope_actions_combinations() {
+        assert_eq!(scope_actions(true, true), vec!["publish", "subscribe"]);
+        assert_eq!(scope_actions(true, false), vec!["publish"]);
+        assert_eq!(scope_actions(false, true), vec!["subscribe"]);
+        assert!(scope_actions(false, false).is_empty());
     }
 
     // --- TokenRole deserialization ---

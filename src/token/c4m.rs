@@ -14,7 +14,7 @@ use cat_token::{encode_token_base64, CatToken, Es256Algorithm, MoqtAction, MoqtS
 use p256::ecdsa::SigningKey;
 use p256::pkcs8::DecodePrivateKey;
 
-use super::{MintRequest, MintedToken, TokenMinter, TokenRole};
+use super::{MintRequest, MintedToken, TokenMinter};
 
 /// Token type 1 per c4m-01 §7.1.1, used in SETUP AUTHORIZATION_TOKEN.
 const C4M_TOKEN_TYPE: u64 = 1;
@@ -71,24 +71,27 @@ impl TokenMinter for C4mMinter {
 
         // Build namespace scope with one exact match per tuple field.
         // No track match = any track (omitted from wire, not empty bstr).
-        let build_ns_scope = |builder: MoqtScopeBuilder| -> MoqtScopeBuilder {
+        let build_ns_scope = |builder: MoqtScopeBuilder, parts: &[&[u8]]| -> MoqtScopeBuilder {
             let mut b = builder;
-            for part in request.namespace_parts {
+            for part in parts {
                 b = b.namespace_exact(part);
             }
             b
         };
 
-        // Publisher scope: PublishNamespace + Publish
-        if matches!(request.role, TokenRole::Publisher | TokenRole::PubSub) {
-            let scope = build_ns_scope(MoqtScopeBuilder::new().publisher()).build();
-            token = token.with_moqt_scope(scope);
-        }
+        for scope in request.scopes {
+            // Publisher scope: PublishNamespace + Publish
+            if scope.publish && request.role.can_publish() {
+                let s = build_ns_scope(MoqtScopeBuilder::new().publisher(), &scope.namespace_parts);
+                token = token.with_moqt_scope(s.build());
+            }
 
-        // Subscriber scope: SubscribeNamespace + Subscribe + Fetch
-        if matches!(request.role, TokenRole::Subscriber | TokenRole::PubSub) {
-            let scope = build_ns_scope(MoqtScopeBuilder::new().subscriber()).build();
-            token = token.with_moqt_scope(scope);
+            // Subscriber scope: SubscribeNamespace + Subscribe + Fetch
+            if scope.subscribe && request.role.can_subscribe() {
+                let s =
+                    build_ns_scope(MoqtScopeBuilder::new().subscriber(), &scope.namespace_parts);
+                token = token.with_moqt_scope(s.build());
+            }
         }
 
         // Encode: CBOR tag 18, raw r||s signature, claim key 327, inline scopes
@@ -106,6 +109,7 @@ impl TokenMinter for C4mMinter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::token::{MintScope, TokenRole};
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
     use ciborium::Value;
@@ -124,11 +128,11 @@ mod tests {
         let minter =
             C4mMinter::new(&pem, "test-issuer".into(), "test-audience".into(), 3600).unwrap();
 
-        let ns_parts: Vec<&[u8]> = vec![b"mocha", b"room1"];
+        let scopes = [MintScope::pubsub(vec![b"mocha", b"room1"])];
         let result = minter
             .mint(&MintRequest {
                 subject: "user@test",
-                namespace_parts: &ns_parts,
+                scopes: &scopes,
                 role: TokenRole::Publisher,
                 lifetime_secs: 300,
             })
@@ -143,11 +147,11 @@ mod tests {
         let pem = generate_test_key_pem();
         let minter = C4mMinter::new(&pem, "issuer".into(), "audience".into(), 3600).unwrap();
 
-        let ns_parts: Vec<&[u8]> = vec![b"room"];
+        let scopes = [MintScope::pubsub(vec![b"room"])];
         let result = minter
             .mint(&MintRequest {
                 subject: "u",
-                namespace_parts: &ns_parts,
+                scopes: &scopes,
                 role: TokenRole::Publisher,
                 lifetime_secs: 60,
             })
@@ -184,11 +188,11 @@ mod tests {
         let pem = generate_test_key_pem();
         let minter = C4mMinter::new(&pem, "issuer".into(), "audience".into(), 3600).unwrap();
 
-        let ns_parts: Vec<&[u8]> = vec![b"ns"];
+        let scopes = [MintScope::pubsub(vec![b"ns"])];
         let result = minter
             .mint(&MintRequest {
                 subject: "u",
-                namespace_parts: &ns_parts,
+                scopes: &scopes,
                 role: TokenRole::PubSub,
                 lifetime_secs: 60,
             })
@@ -233,11 +237,11 @@ mod tests {
         let pem = generate_test_key_pem();
         let minter = C4mMinter::new(&pem, "issuer".into(), "audience".into(), 60).unwrap();
 
-        let ns_parts: Vec<&[u8]> = vec![b"test"];
+        let scopes = [MintScope::pubsub(vec![b"test"])];
         let result = minter
             .mint(&MintRequest {
                 subject: "u",
-                namespace_parts: &ns_parts,
+                scopes: &scopes,
                 role: TokenRole::Publisher,
                 lifetime_secs: 60,
             })
@@ -283,11 +287,11 @@ mod tests {
         let pem = generate_test_key_pem();
         let minter = C4mMinter::new(&pem, "i".into(), "a".into(), 3600).unwrap();
 
-        let ns_parts: Vec<&[u8]> = vec![b"ns"];
+        let scopes = [MintScope::pubsub(vec![b"ns"])];
         let result = minter
             .mint(&MintRequest {
                 subject: "u",
-                namespace_parts: &ns_parts,
+                scopes: &scopes,
                 role: TokenRole::Subscriber,
                 lifetime_secs: 0,
             })
@@ -301,11 +305,11 @@ mod tests {
         let pem = generate_test_key_pem();
         let minter = C4mMinter::new(&pem, "i".into(), "a".into(), 60).unwrap();
 
-        let ns_parts: Vec<&[u8]> = vec![b"ns"];
+        let scopes = [MintScope::pubsub(vec![b"ns"])];
         let result = minter
             .mint(&MintRequest {
                 subject: "u",
-                namespace_parts: &ns_parts,
+                scopes: &scopes,
                 role: TokenRole::PubSub,
                 lifetime_secs: 60,
             })
@@ -338,6 +342,78 @@ mod tests {
             Value::Array(arr) => assert_eq!(arr.len(), 3, "PubSub = ClientSetup + pub + sub"),
             _ => panic!("expected array"),
         }
+    }
+
+    fn scope_count(token: &str) -> usize {
+        let cose_bytes = URL_SAFE_NO_PAD.decode(token).unwrap();
+        let cbor: Value = ciborium::de::from_reader(&cose_bytes[..]).unwrap();
+        let payload_bytes = match cbor {
+            Value::Tag(18, inner) => match *inner {
+                Value::Array(items) => match &items[2] {
+                    Value::Bytes(b) => b.clone(),
+                    _ => panic!("expected bytes"),
+                },
+                _ => panic!("expected array"),
+            },
+            _ => panic!("expected tag"),
+        };
+        let payload: Value = ciborium::de::from_reader(&payload_bytes[..]).unwrap();
+        let map = match payload {
+            Value::Map(m) => m,
+            _ => panic!("not a map"),
+        };
+        match map
+            .iter()
+            .find(|(k, _)| *k == Value::Integer(327.into()))
+            .map(|(_, v)| v)
+        {
+            Some(Value::Array(arr)) => arr.len(),
+            other => panic!("expected scope array, got {:?}", other),
+        }
+    }
+
+    fn mixed_scopes() -> Vec<MintScope<'static>> {
+        vec![
+            MintScope::pubsub(vec![b"app", b"chat", b"r"]),
+            MintScope::pubsub(vec![b"app", b"media", b"r"]),
+            MintScope {
+                namespace_parts: vec![b"app", b"dir"],
+                publish: false,
+                subscribe: true,
+            },
+        ]
+    }
+
+    fn mint_with(role: TokenRole, scopes: &[MintScope]) -> usize {
+        let pem = generate_test_key_pem();
+        let minter = C4mMinter::new(&pem, "i".into(), "a".into(), 60).unwrap();
+        let result = minter
+            .mint(&MintRequest {
+                subject: "u",
+                scopes,
+                role,
+                lifetime_secs: 60,
+            })
+            .unwrap();
+        scope_count(&result.token)
+    }
+
+    #[test]
+    fn c4m_minter_multi_scope_pubsub() {
+        // ClientSetup + (pub + sub) * 2 + sub-only directory = 6
+        assert_eq!(mint_with(TokenRole::PubSub, &mixed_scopes()), 6);
+    }
+
+    #[test]
+    fn c4m_minter_multi_scope_publisher_skips_sub_only() {
+        // ClientSetup + pub * 2; the subscribe-only scope grants nothing
+        assert_eq!(mint_with(TokenRole::Publisher, &mixed_scopes()), 3);
+    }
+
+    #[test]
+    fn c4m_minter_multi_scope_subscriber() {
+        // ClientSetup + sub * 3
+        assert_eq!(mint_with(TokenRole::Subscriber, &mixed_scopes()), 4);
     }
 
     #[test]

@@ -120,6 +120,24 @@ Endpoints cover authentication, token minting, room management, invite links, an
 | **authenticated** | Logged-in users only | Team rooms |
 | **private** | Invite or explicit add only | Restricted access |
 
+### Room Scopes
+
+By default a room's tokens cover its `namespace_prefix`. Apps whose namespaces
+don't share one tuple prefix per room can pass `scopes` when creating it; tokens
+then cover exactly those prefixes, each with `access` `pubsub` (default),
+`publish` or `subscribe`, further limited by the member's role:
+
+```json
+{
+  "name": "mocha:team/general",
+  "namespace_prefix": "mocha_v1/example.com/org/room/team/general",
+  "scopes": [
+    { "namespace_prefix": "mocha_v1/example.com/org/chat/team/general" },
+    { "namespace_prefix": "mocha_v1/example.com/org/channel_info/team", "access": "subscribe" }
+  ]
+}
+```
+
 ## Development
 
 ### Building

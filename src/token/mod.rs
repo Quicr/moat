@@ -15,9 +15,39 @@ pub use c4m::C4mMinter;
 #[derive(Debug, Clone)]
 pub struct MintRequest<'a> {
     pub subject: &'a str,
-    pub namespace_parts: &'a [&'a [u8]],
+    pub scopes: &'a [MintScope<'a>],
     pub role: TokenRole,
     pub lifetime_secs: u64,
+}
+
+/// One namespace prefix to authorize, and which sides of it the room allows.
+/// The minter further limits these by the request's role.
+#[derive(Debug, Clone)]
+pub struct MintScope<'a> {
+    pub namespace_parts: Vec<&'a [u8]>,
+    pub publish: bool,
+    pub subscribe: bool,
+}
+
+impl<'a> MintScope<'a> {
+    /// A prefix the room allows both publishing and subscribing on.
+    pub fn pubsub(namespace_parts: Vec<&'a [u8]>) -> Self {
+        Self {
+            namespace_parts,
+            publish: true,
+            subscribe: true,
+        }
+    }
+}
+
+impl TokenRole {
+    pub fn can_publish(self) -> bool {
+        matches!(self, TokenRole::Publisher | TokenRole::PubSub)
+    }
+
+    pub fn can_subscribe(self) -> bool {
+        matches!(self, TokenRole::Subscriber | TokenRole::PubSub)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]

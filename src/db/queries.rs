@@ -8,7 +8,7 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{MemberRole, Room, RoomInvite, RoomMember, User};
+use super::{MemberRole, Room, RoomInvite, RoomMember, RoomScope, ScopeAccess, User};
 use chrono::{DateTime, Utc};
 
 pub async fn upsert_user(
@@ -51,8 +51,10 @@ pub async fn create_room(
     name: &str,
     namespace_prefix: &str,
     visibility: super::RoomVisibility,
+    scopes: &[RoomScope],
 ) -> Result<Room, sqlx::Error> {
-    sqlx::query_as::<_, Room>(
+    let mut tx = pool.begin().await?;
+    let mut room = sqlx::query_as::<_, Room>(
         r#"
         INSERT INTO rooms (id, name, namespace_prefix, visibility, created_at, updated_at)
         VALUES ($1, $2, $3, $4, NOW(), NOW())
@@ -63,30 +65,84 @@ pub async fn create_room(
     .bind(name)
     .bind(namespace_prefix)
     .bind(visibility)
-    .fetch_one(pool)
-    .await
+    .fetch_one(&mut *tx)
+    .await?;
+
+    for (position, scope) in scopes.iter().enumerate() {
+        sqlx::query(
+            r#"
+            INSERT INTO room_scopes (id, room_id, namespace_prefix, access, position)
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(room.id)
+        .bind(&scope.namespace_prefix)
+        .bind(scope.access)
+        .bind(position as i32)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    room.scopes = scopes.to_vec();
+    Ok(room)
+}
+
+/// Fill `scopes` for each room with one query.
+async fn attach_scopes(pool: &PgPool, rooms: &mut [Room]) -> Result<(), sqlx::Error> {
+    if rooms.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = rooms.iter().map(|r| r.id).collect();
+    let rows: Vec<(Uuid, String, ScopeAccess)> = sqlx::query_as(
+        "SELECT room_id, namespace_prefix, access FROM room_scopes WHERE room_id = ANY($1) ORDER BY position",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    for (room_id, namespace_prefix, access) in rows {
+        if let Some(room) = rooms.iter_mut().find(|r| r.id == room_id) {
+            room.scopes.push(RoomScope {
+                namespace_prefix,
+                access,
+            });
+        }
+    }
+    Ok(())
+}
+
+async fn with_scopes(pool: &PgPool, room: Option<Room>) -> Result<Option<Room>, sqlx::Error> {
+    let mut rooms: Vec<Room> = room.into_iter().collect();
+    attach_scopes(pool, &mut rooms).await?;
+    Ok(rooms.pop())
 }
 
 pub async fn get_room_by_id(pool: &PgPool, room_id: Uuid) -> Result<Option<Room>, sqlx::Error> {
-    sqlx::query_as::<_, Room>("SELECT * FROM rooms WHERE id = $1")
+    let room = sqlx::query_as::<_, Room>("SELECT * FROM rooms WHERE id = $1")
         .bind(room_id)
         .fetch_optional(pool)
-        .await
+        .await?;
+    with_scopes(pool, room).await
 }
 
 pub async fn get_room_by_name(pool: &PgPool, name: &str) -> Result<Option<Room>, sqlx::Error> {
-    sqlx::query_as::<_, Room>("SELECT * FROM rooms WHERE name = $1")
+    let room = sqlx::query_as::<_, Room>("SELECT * FROM rooms WHERE name = $1")
         .bind(name)
         .fetch_optional(pool)
-        .await
+        .await?;
+    with_scopes(pool, room).await
 }
 
 pub async fn list_rooms(pool: &PgPool, limit: i64, offset: i64) -> Result<Vec<Room>, sqlx::Error> {
-    sqlx::query_as::<_, Room>("SELECT * FROM rooms ORDER BY name LIMIT $1 OFFSET $2")
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(pool)
-        .await
+    let mut rooms =
+        sqlx::query_as::<_, Room>("SELECT * FROM rooms ORDER BY name LIMIT $1 OFFSET $2")
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(pool)
+            .await?;
+    attach_scopes(pool, &mut rooms).await?;
+    Ok(rooms)
 }
 
 pub async fn add_room_member(

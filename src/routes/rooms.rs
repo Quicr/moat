@@ -15,7 +15,7 @@ use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::db::{self, MemberRole, RoomVisibility};
+use crate::db::{self, MemberRole, RoomScope, RoomVisibility, ScopeAccess};
 use crate::error::AppError;
 use crate::routes::auth::AuthUser;
 use crate::AppState;
@@ -25,7 +25,20 @@ pub struct CreateRoomRequest {
     pub name: String,
     pub namespace_prefix: String,
     pub visibility: Option<RoomVisibility>,
+    /// Namespace prefixes tokens for this room are scoped to. When omitted,
+    /// tokens cover `namespace_prefix` only.
+    pub scopes: Option<Vec<RoomScopeRequest>>,
 }
+
+#[derive(Deserialize, ToSchema)]
+pub struct RoomScopeRequest {
+    pub namespace_prefix: String,
+    /// Defaults to `pubsub`.
+    pub access: Option<ScopeAccess>,
+}
+
+/// Upper bound on scopes per room, to keep minted tokens a sensible size.
+const MAX_ROOM_SCOPES: usize = 32;
 
 #[derive(Deserialize, IntoParams)]
 pub struct ListRoomsQuery {
@@ -72,8 +85,10 @@ pub async fn create_room(
         ));
     }
 
+    let scopes = validate_scopes(body.scopes.unwrap_or_default())?;
+
     let visibility = body.visibility.unwrap_or(RoomVisibility::Public);
-    let room = db::create_room(state.db.pool(), name, ns, visibility).await?;
+    let room = db::create_room(state.db.pool(), name, ns, visibility, &scopes).await?;
 
     if let Err(e) = db::add_room_member(state.db.pool(), room.id, user_id, MemberRole::Admin).await
     {
@@ -202,6 +217,33 @@ pub async fn remove_member(
 ///   for injection in downstream systems)
 /// - No empty segments between `/` separators (each tuple entry must be
 ///   at least one byte on the wire)
+fn validate_scopes(requested: Vec<RoomScopeRequest>) -> Result<Vec<RoomScope>, AppError> {
+    if requested.len() > MAX_ROOM_SCOPES {
+        return Err(AppError::BadRequest(format!(
+            "a room can have at most {MAX_ROOM_SCOPES} scopes"
+        )));
+    }
+    let mut scopes: Vec<RoomScope> = Vec::with_capacity(requested.len());
+    for scope in requested {
+        let ns = scope.namespace_prefix.trim();
+        if !is_valid_namespace(ns) {
+            return Err(AppError::BadRequest(format!(
+                "invalid scope namespace_prefix: {ns:?}"
+            )));
+        }
+        if scopes.iter().any(|s| s.namespace_prefix == ns) {
+            return Err(AppError::BadRequest(format!(
+                "duplicate scope namespace_prefix: {ns:?}"
+            )));
+        }
+        scopes.push(RoomScope {
+            namespace_prefix: ns.to_string(),
+            access: scope.access.unwrap_or(ScopeAccess::PubSub),
+        });
+    }
+    Ok(scopes)
+}
+
 fn is_valid_namespace(ns: &str) -> bool {
     !ns.is_empty()
         && ns.len() <= 512
@@ -214,6 +256,37 @@ fn is_valid_namespace(ns: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scope(ns: &str, access: Option<ScopeAccess>) -> RoomScopeRequest {
+        RoomScopeRequest {
+            namespace_prefix: ns.into(),
+            access,
+        }
+    }
+
+    #[test]
+    fn scopes_default_to_pubsub_and_keep_order() {
+        let scopes = validate_scopes(vec![
+            scope("a/chat/r", None),
+            scope(" a/dir ", Some(ScopeAccess::Subscribe)),
+        ])
+        .unwrap();
+        assert_eq!(scopes[0].namespace_prefix, "a/chat/r");
+        assert_eq!(scopes[0].access, ScopeAccess::PubSub);
+        assert_eq!(scopes[1].namespace_prefix, "a/dir");
+        assert_eq!(scopes[1].access, ScopeAccess::Subscribe);
+    }
+
+    #[test]
+    fn scopes_reject_invalid_duplicate_and_too_many() {
+        assert!(validate_scopes(vec![scope("a//b", None)]).is_err());
+        assert!(validate_scopes(vec![scope("a/b", None), scope("a/b", None)]).is_err());
+        let many = (0..=MAX_ROOM_SCOPES)
+            .map(|i| scope(&format!("a/{i}"), None))
+            .collect();
+        assert!(validate_scopes(many).is_err());
+        assert!(validate_scopes(vec![]).unwrap().is_empty());
+    }
 
     #[test]
     fn valid_namespaces() {
