@@ -48,7 +48,7 @@ pub struct ChallengeResponse {
 
 #[utoipa::path(
     post,
-    path = "/v1/auth/privacypass/challenge",
+    path = "/v2/auth/privacypass/challenge",
     request_body = ChallengeRequest,
     responses(
         (status = 200, description = "Privacy Pass challenge issued", body = ChallengeResponse),
@@ -177,7 +177,7 @@ async fn fetch_issuer_key(
 
 #[utoipa::path(
     post,
-    path = "/v1/auth/privacypass/token-request",
+    path = "/v2/auth/privacypass/token-request",
     request_body(content = String, content_type = "application/private-token-request"),
     responses(
         (status = 200, description = "Token response from issuer (binary)", content_type = "application/private-token-response"),

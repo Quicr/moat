@@ -46,7 +46,7 @@ pub struct MintTokenScope {
 
 #[utoipa::path(
     post,
-    path = "/v1/token",
+    path = "/v2/token",
     request_body = MintTokenRequest,
     responses(
         (status = 200, description = "Token minted successfully", body = MintTokenResponse),
@@ -159,7 +159,7 @@ pub struct AnonTokenScope {
 
 #[utoipa::path(
     post,
-    path = "/v1/token/anonymous",
+    path = "/v2/token/anonymous",
     request_body = AnonTokenRequest,
     responses(
         (status = 200, description = "Anonymous token minted", body = AnonTokenResponse),

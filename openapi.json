@@ -9,7 +9,7 @@
     "version": "0.1.0"
   },
   "paths": {
-    "/v1/auth/google": {
+    "/v2/auth/google": {
       "post": {
         "tags": [
           "auth"
@@ -37,7 +37,7 @@
         ]
       }
     },
-    "/v1/auth/guest": {
+    "/v2/auth/guest": {
       "post": {
         "tags": [
           "auth"
@@ -70,7 +70,7 @@
         }
       }
     },
-    "/v1/auth/privacypass/challenge": {
+    "/v2/auth/privacypass/challenge": {
       "post": {
         "tags": [
           "privacypass"
@@ -100,7 +100,7 @@
         }
       }
     },
-    "/v1/auth/privacypass/token-request": {
+    "/v2/auth/privacypass/token-request": {
       "post": {
         "tags": [
           "privacypass"
@@ -126,7 +126,7 @@
         }
       }
     },
-    "/v1/invites/{code}/redeem": {
+    "/v2/invites/{code}/redeem": {
       "post": {
         "tags": [
           "invites"
@@ -171,7 +171,7 @@
         ]
       }
     },
-    "/v1/rooms": {
+    "/v2/rooms": {
       "get": {
         "tags": [
           "rooms"
@@ -261,7 +261,7 @@
         ]
       }
     },
-    "/v1/rooms/{room_id}": {
+    "/v2/rooms/{room_id}": {
       "get": {
         "tags": [
           "rooms"
@@ -296,7 +296,7 @@
         }
       }
     },
-    "/v1/rooms/{room_id}/invites": {
+    "/v2/rooms/{room_id}/invites": {
       "post": {
         "tags": [
           "invites"
@@ -352,7 +352,7 @@
         ]
       }
     },
-    "/v1/rooms/{room_id}/members": {
+    "/v2/rooms/{room_id}/members": {
       "get": {
         "tags": [
           "rooms"
@@ -430,7 +430,7 @@
         }
       }
     },
-    "/v1/rooms/{room_id}/members/{user_id}": {
+    "/v2/rooms/{room_id}/members/{user_id}": {
       "delete": {
         "tags": [
           "rooms"
@@ -468,7 +468,7 @@
         }
       }
     },
-    "/v1/token": {
+    "/v2/token": {
       "post": {
         "tags": [
           "token"
@@ -512,7 +512,7 @@
         ]
       }
     },
-    "/v1/token/anonymous": {
+    "/v2/token/anonymous": {
       "post": {
         "tags": [
           "token"

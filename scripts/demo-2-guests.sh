@@ -29,7 +29,7 @@ json_field() { python3 -c "import sys,json; print(json.load(sys.stdin)['$1'])"; 
 
 # --- Step 1: Create room ---
 echo "[1/6] Creating room '$ROOM_NAME'..."
-ROOM_RESP=$(curl -sf -X POST "$MOAT_URL/v1/rooms" \
+ROOM_RESP=$(curl -sf -X POST "$MOAT_URL/v2/rooms" \
   -H "Content-Type: application/json" \
   -d "{\"name\": \"$ROOM_NAME\", \"namespace_prefix\": \"$NAMESPACE\"}")
 ROOM_ID=$(echo "$ROOM_RESP" | json_field id)
@@ -38,7 +38,7 @@ echo ""
 
 # --- Step 2: Alice guest login ---
 echo "[2/6] Alice: guest login..."
-ALICE_RESP=$(curl -sf -X POST "$MOAT_URL/v1/auth/guest" \
+ALICE_RESP=$(curl -sf -X POST "$MOAT_URL/v2/auth/guest" \
   -H "Content-Type: application/json" \
   -d '{"display_name": "Alice"}')
 ALICE_ID=$(echo "$ALICE_RESP" | json_field user_id)
@@ -48,7 +48,7 @@ echo ""
 
 # --- Step 3: Bob guest login ---
 echo "[3/6] Bob: guest login..."
-BOB_RESP=$(curl -sf -X POST "$MOAT_URL/v1/auth/guest" \
+BOB_RESP=$(curl -sf -X POST "$MOAT_URL/v2/auth/guest" \
   -H "Content-Type: application/json" \
   -d '{"display_name": "Bob"}')
 BOB_ID=$(echo "$BOB_RESP" | json_field user_id)
@@ -58,12 +58,12 @@ echo ""
 
 # --- Step 4: Add to room ---
 echo "[4/6] Adding members to room..."
-curl -sf -X POST "$MOAT_URL/v1/rooms/$ROOM_ID/members" \
+curl -sf -X POST "$MOAT_URL/v2/rooms/$ROOM_ID/members" \
   -H "Content-Type: application/json" \
   -d "{\"user_id\": \"$ALICE_ID\", \"role\": \"publisher\"}" > /dev/null
 echo "  Alice → publisher"
 
-curl -sf -X POST "$MOAT_URL/v1/rooms/$ROOM_ID/members" \
+curl -sf -X POST "$MOAT_URL/v2/rooms/$ROOM_ID/members" \
   -H "Content-Type: application/json" \
   -d "{\"user_id\": \"$BOB_ID\", \"role\": \"subscriber\"}" > /dev/null
 echo "  Bob   → subscriber"
@@ -71,7 +71,7 @@ echo ""
 
 # --- Step 5: Mint Alice's token ---
 echo "[5/6] Minting Alice's publisher token..."
-ALICE_TOKEN_RESP=$(curl -sf -X POST "$MOAT_URL/v1/token" \
+ALICE_TOKEN_RESP=$(curl -sf -X POST "$MOAT_URL/v2/token" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $ALICE_SESSION" \
   -d "{\"room_id\": \"$ROOM_ID\", \"role\": \"publisher\"}")
@@ -81,7 +81,7 @@ echo ""
 
 # --- Step 6: Mint Bob's token ---
 echo "[6/6] Minting Bob's subscriber token..."
-BOB_TOKEN_RESP=$(curl -sf -X POST "$MOAT_URL/v1/token" \
+BOB_TOKEN_RESP=$(curl -sf -X POST "$MOAT_URL/v2/token" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $BOB_SESSION" \
   -d "{\"room_id\": \"$ROOM_ID\", \"role\": \"subscriber\"}")
@@ -115,7 +115,7 @@ echo "============================================"
 echo ""
 echo "Or use the anonymous shortcut (no login needed):"
 echo ""
-echo "  curl -s -X POST $MOAT_URL/v1/token/anonymous \\"
+echo "  curl -s -X POST $MOAT_URL/v2/token/anonymous \\"
 echo "    -H 'Content-Type: application/json' \\"
 echo "    -d '{\"room_id\": \"$ROOM_NAME\", \"role\": \"publisher\"}'"
 echo ""

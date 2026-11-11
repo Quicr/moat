@@ -64,7 +64,7 @@ pub struct AuthResponse {
 
 #[utoipa::path(
     post,
-    path = "/v1/auth/guest",
+    path = "/v2/auth/guest",
     request_body = GuestLoginRequest,
     responses(
         (status = 200, description = "Guest session created", body = AuthResponse),
@@ -100,7 +100,7 @@ pub async fn guest_login(
 
 #[utoipa::path(
     post,
-    path = "/v1/auth/google",
+    path = "/v2/auth/google",
     responses(
         (status = 200, description = "Google OAuth session created", body = AuthResponse),
         (status = 401, description = "Invalid or missing Bearer token"),

@@ -180,7 +180,7 @@ async function guestLogin() {
   const name = document.getElementById('guest-name').value.trim();
   if (!name) return alert('Enter a display name');
 
-  const res = await fetch(API + '/v1/auth/guest', {
+  const res = await fetch(API + '/v2/auth/guest', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({display_name: name})
@@ -220,7 +220,7 @@ async function apiFetch(path, opts = {}) {
 }
 
 async function loadRooms() {
-  const res = await apiFetch('/v1/rooms');
+  const res = await apiFetch('/v2/rooms');
   const rooms = await res.json();
   const list = document.getElementById('room-list');
   if (rooms.length === 0) {
@@ -239,7 +239,7 @@ async function createRoom() {
   const ns = document.getElementById('new-room-ns').value.trim();
   if (!name || !ns) return alert('Fill in room name and namespace');
 
-  const res = await apiFetch('/v1/rooms', {
+  const res = await apiFetch('/v2/rooms', {
     method: 'POST',
     body: JSON.stringify({name, namespace_prefix: ns})
   });
@@ -251,7 +251,7 @@ async function createRoom() {
 
 async function selectRoom(roomId) {
   currentRoom = roomId;
-  const res = await apiFetch('/v1/rooms/' + roomId);
+  const res = await apiFetch('/v2/rooms/' + roomId);
   const room = await res.json();
 
   document.getElementById('room-detail').classList.remove('hidden');
@@ -263,7 +263,7 @@ async function selectRoom(roomId) {
 }
 
 async function loadMembers(roomId) {
-  const res = await apiFetch('/v1/rooms/' + roomId + '/members');
+  const res = await apiFetch('/v2/rooms/' + roomId + '/members');
   const members = await res.json();
   const list = document.getElementById('member-list');
   if (members.length === 0) {
@@ -283,7 +283,7 @@ async function addMember() {
   const role = document.getElementById('add-member-role').value;
   if (!input || !currentRoom) return;
 
-  const res = await apiFetch('/v1/rooms/' + currentRoom + '/members', {
+  const res = await apiFetch('/v2/rooms/' + currentRoom + '/members', {
     method: 'POST',
     body: JSON.stringify({user_id: input, role})
   });
@@ -296,7 +296,7 @@ async function getToken() {
   if (!currentRoom) return;
   const role = document.getElementById('token-role').value;
 
-  const res = await apiFetch('/v1/token', {
+  const res = await apiFetch('/v2/token', {
     method: 'POST',
     body: JSON.stringify({room_id: currentRoom, role})
   });

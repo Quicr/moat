@@ -38,7 +38,7 @@ pub struct InviteResponse {
 
 #[utoipa::path(
     post,
-    path = "/v1/rooms/{room_id}/invites",
+    path = "/v2/rooms/{room_id}/invites",
     params(("room_id" = uuid::Uuid, Path, description = "Room UUID")),
     request_body = CreateInviteRequest,
     responses(
@@ -102,7 +102,7 @@ pub struct RedeemResponse {
 
 #[utoipa::path(
     post,
-    path = "/v1/invites/{code}/redeem",
+    path = "/v2/invites/{code}/redeem",
     params(("code" = String, Path, description = "Invite code")),
     responses(
         (status = 200, description = "Invite redeemed", body = RedeemResponse),

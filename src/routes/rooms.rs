@@ -37,7 +37,7 @@ pub struct ListRoomsQuery {
 
 #[utoipa::path(
     post,
-    path = "/v1/rooms",
+    path = "/v2/rooms",
     request_body = CreateRoomRequest,
     responses(
         (status = 201, description = "Room created", body = db::Room),
@@ -85,7 +85,7 @@ pub async fn create_room(
 
 #[utoipa::path(
     get,
-    path = "/v1/rooms",
+    path = "/v2/rooms",
     params(ListRoomsQuery),
     responses(
         (status = 200, description = "List of rooms", body = Vec<db::Room>),
@@ -104,7 +104,7 @@ pub async fn list_rooms(
 
 #[utoipa::path(
     get,
-    path = "/v1/rooms/{room_id}",
+    path = "/v2/rooms/{room_id}",
     params(("room_id" = Uuid, Path, description = "Room UUID")),
     responses(
         (status = 200, description = "Room details", body = db::Room),
@@ -130,7 +130,7 @@ pub struct AddMemberRequest {
 
 #[utoipa::path(
     post,
-    path = "/v1/rooms/{room_id}/members",
+    path = "/v2/rooms/{room_id}/members",
     params(("room_id" = Uuid, Path, description = "Room UUID")),
     request_body = AddMemberRequest,
     responses(
@@ -154,7 +154,7 @@ pub async fn add_member(
 
 #[utoipa::path(
     get,
-    path = "/v1/rooms/{room_id}/members",
+    path = "/v2/rooms/{room_id}/members",
     params(("room_id" = Uuid, Path, description = "Room UUID")),
     responses(
         (status = 200, description = "List of members", body = Vec<db::RoomMember>),
@@ -171,7 +171,7 @@ pub async fn list_members(
 
 #[utoipa::path(
     delete,
-    path = "/v1/rooms/{room_id}/members/{user_id}",
+    path = "/v2/rooms/{room_id}/members/{user_id}",
     params(
         ("room_id" = Uuid, Path, description = "Room UUID"),
         ("user_id" = Uuid, Path, description = "User UUID"),

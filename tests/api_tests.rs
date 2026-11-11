@@ -35,7 +35,7 @@ async fn health_check_returns_200() {
 async fn guest_login_with_valid_name() {
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{}/v1/auth/guest", base_url()))
+        .post(format!("{}/v2/auth/guest", base_url()))
         .json(&serde_json::json!({ "display_name": "TestUser" }))
         .send()
         .await
@@ -59,7 +59,7 @@ async fn guest_login_with_valid_name() {
 async fn guest_login_with_empty_name_returns_400() {
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{}/v1/auth/guest", base_url()))
+        .post(format!("{}/v2/auth/guest", base_url()))
         .json(&serde_json::json!({ "display_name": "" }))
         .send()
         .await
@@ -74,7 +74,7 @@ async fn guest_login_with_long_name_returns_400() {
     let client = reqwest::Client::new();
     let long_name = "x".repeat(65);
     let resp = client
-        .post(format!("{}/v1/auth/guest", base_url()))
+        .post(format!("{}/v2/auth/guest", base_url()))
         .json(&serde_json::json!({ "display_name": long_name }))
         .send()
         .await
@@ -88,7 +88,7 @@ async fn guest_login_with_long_name_returns_400() {
 async fn create_room_requires_auth() {
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{}/v1/rooms", base_url()))
+        .post(format!("{}/v2/rooms", base_url()))
         .json(&serde_json::json!({
             "name": "test-room",
             "namespace_prefix": "test"
@@ -109,7 +109,7 @@ async fn create_room_requires_auth() {
 async fn mint_token_requires_auth() {
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{}/v1/token", base_url()))
+        .post(format!("{}/v2/token", base_url()))
         .json(&serde_json::json!({
             "room_id": "00000000-0000-0000-0000-000000000000"
         }))
@@ -129,7 +129,7 @@ async fn mint_token_requires_auth() {
 async fn list_rooms_returns_paginated() {
     let client = reqwest::Client::new();
     let resp = client
-        .get(format!("{}/v1/rooms?limit=10", base_url()))
+        .get(format!("{}/v2/rooms?limit=10", base_url()))
         .send()
         .await
         .expect("failed to reach server");
@@ -146,7 +146,7 @@ async fn guest_login_then_create_room() {
 
     // Login as guest
     let login_resp = client
-        .post(format!("{}/v1/auth/guest", base_url()))
+        .post(format!("{}/v2/auth/guest", base_url()))
         .json(&serde_json::json!({ "display_name": "IntegrationTest" }))
         .send()
         .await
@@ -157,7 +157,7 @@ async fn guest_login_then_create_room() {
 
     // Create a room with the session token
     let create_resp = client
-        .post(format!("{}/v1/rooms", base_url()))
+        .post(format!("{}/v2/rooms", base_url()))
         .header("Authorization", format!("Bearer {}", session_token))
         .json(&serde_json::json!({
             "name": "integration-test-room",
@@ -178,7 +178,7 @@ async fn guest_login_then_create_room() {
 async fn invalid_session_token_returns_401() {
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{}/v1/rooms", base_url()))
+        .post(format!("{}/v2/rooms", base_url()))
         .header("Authorization", "Bearer invalid-token-here")
         .json(&serde_json::json!({
             "name": "test",

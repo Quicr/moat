@@ -123,14 +123,14 @@ echo "  OK"
 
 # --- Create default room ---
 echo "[*] Creating default room..."
-ROOM_EXISTS=$(curl -sf "http://localhost:$MOAT_PORT/v1/rooms" | python3 -c "
+ROOM_EXISTS=$(curl -sf "http://localhost:$MOAT_PORT/v2/rooms" | python3 -c "
 import sys, json
 rooms = json.load(sys.stdin)
 print('yes' if any(r['name'] == 'general' for r in rooms) else 'no')
 " 2>/dev/null || echo "no")
 
 if [ "$ROOM_EXISTS" = "no" ]; then
-  curl -sf -X POST "http://localhost:$MOAT_PORT/v1/rooms" \
+  curl -sf -X POST "http://localhost:$MOAT_PORT/v2/rooms" \
     -H "Content-Type: application/json" \
     -d '{"name": "general", "namespace_prefix": "chat/general"}' > /dev/null
   echo "  Created 'general' room"
@@ -143,7 +143,7 @@ echo "[3/3] Starting moq-chat dev server on :$CHAT_PORT..."
 cd "$CHAT_DIR"
 
 # Set env vars for vite
-export VITE_TOKEN_SERVICE_URL="http://localhost:$MOAT_PORT/v1"
+export VITE_TOKEN_SERVICE_URL="http://localhost:$MOAT_PORT/v2"
 export VITE_RELAY_URL="https://localhost:$RELAY_PORT"
 
 if [ ! -d node_modules ]; then

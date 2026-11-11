@@ -23,35 +23,35 @@ pub fn router() -> Router<Arc<AppState>> {
 
     Router::new()
         // Auth (rate-limited)
-        .route("/v1/auth/guest", post(auth::guest_login))
-        .route("/v1/auth/google", post(auth::google_login))
-        .route("/v1/invites/:code/redeem", post(invites::redeem_invite))
-        .route("/v1/token/anonymous", post(token::mint_anonymous))
+        .route("/v2/auth/guest", post(auth::guest_login))
+        .route("/v2/auth/google", post(auth::google_login))
+        .route("/v2/invites/:code/redeem", post(invites::redeem_invite))
+        .route("/v2/token/anonymous", post(token::mint_anonymous))
         .layer(auth_limit)
         // Privacy Pass
         .route(
-            "/v1/auth/privacypass/challenge",
+            "/v2/auth/privacypass/challenge",
             post(privacypass::challenge),
         )
         .route(
-            "/v1/auth/privacypass/token-request",
+            "/v2/auth/privacypass/token-request",
             post(privacypass::token_request_proxy),
         )
         // Token minting
-        .route("/v1/token", post(token::mint_token))
+        .route("/v2/token", post(token::mint_token))
         // Room management
-        .route("/v1/rooms", get(rooms::list_rooms).post(rooms::create_room))
-        .route("/v1/rooms/:room_id", get(rooms::get_room))
+        .route("/v2/rooms", get(rooms::list_rooms).post(rooms::create_room))
+        .route("/v2/rooms/:room_id", get(rooms::get_room))
         .route(
-            "/v1/rooms/:room_id/members",
+            "/v2/rooms/:room_id/members",
             get(rooms::list_members).post(rooms::add_member),
         )
         .route(
-            "/v1/rooms/:room_id/members/:user_id",
+            "/v2/rooms/:room_id/members/:user_id",
             axum::routing::delete(rooms::remove_member),
         )
         // Invites
-        .route("/v1/rooms/:room_id/invites", post(invites::create_invite))
+        .route("/v2/rooms/:room_id/invites", post(invites::create_invite))
         // Landing page
         .route("/", get(web::landing))
         // Web UI (dashboard)
@@ -60,6 +60,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/style.css", get(web::style_css))
         // Health
         .route("/health", get(health))
+        .route("/v2/health", get(health))
 }
 
 async fn health() -> &'static str {
