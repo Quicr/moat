@@ -347,6 +347,7 @@ mod tests {
             c4m_private_key: None,
             c4m_issuer: "moat".into(),
             c4m_audience: "moq-relay".into(),
+            c4m02_audience: None,
             token_lifetime_secs: 3600,
             session_secret: TEST_SECRET.into(),
             base_url: "http://localhost".into(),

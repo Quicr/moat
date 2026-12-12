@@ -19,7 +19,7 @@ use anyhow::Context;
 use crate::db::{self, RoomScope, RoomVisibility, ScopeAccess};
 use crate::error::AppError;
 use crate::routes::auth::{self, AuthUser};
-use crate::token::{MintRequest, MintScope, MintedToken, TokenRole};
+use crate::token::{MintRequest, MintScope, MintedToken, TokenProfile, TokenRole};
 use crate::AppState;
 use chrono::Utc;
 
@@ -28,6 +28,10 @@ pub struct MintTokenRequest {
     pub room_id: String,
     #[schema(value_type = Option<String>)]
     pub role: Option<TokenRole>,
+    /// Token encoding the target relay expects: `c4m-01` (default) or `c4m-02`.
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub profile: TokenProfile,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -108,7 +112,7 @@ pub async fn mint_token(
 
     let token_role = resolve_role(body.role, member_role)?;
 
-    let (minted, scopes) = mint_for_room(&state, &room, &user.email, token_role)?;
+    let (minted, scopes) = mint_for_room(&state, &room, &user.email, token_role, body.profile)?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
 
     Ok(Json(MintTokenResponse {
@@ -127,6 +131,10 @@ pub struct AnonTokenRequest {
     /// Room ID (UUID) or room name
     pub room_id: String,
     pub role: Option<String>,
+    /// Token encoding the target relay expects: `c4m-01` (default) or `c4m-02`.
+    #[serde(default)]
+    #[schema(value_type = Option<String>)]
+    pub profile: TokenProfile,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -205,7 +213,7 @@ pub async fn mint_anonymous(
     };
     db::add_room_member(state.db.pool(), room.id, user.id, member_role).await?;
 
-    let (minted, scopes) = mint_for_room(&state, &room, &user.email, token_role)?;
+    let (minted, scopes) = mint_for_room(&state, &room, &user.email, token_role, body.profile)?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
 
     Ok(Json(AnonTokenResponse {
@@ -229,6 +237,7 @@ fn mint_for_room(
     room: &db::Room,
     subject: &str,
     role: TokenRole,
+    profile: TokenProfile,
 ) -> Result<(MintedToken, Vec<GrantedScope>), AppError> {
     let room_scopes = effective_scopes(room);
     let mint_scopes: Vec<MintScope> = room_scopes
@@ -240,12 +249,15 @@ fn mint_for_room(
         })
         .collect();
 
-    let minted = state.minter.mint(&MintRequest {
-        subject,
-        scopes: &mint_scopes,
-        role,
-        lifetime_secs: state.config.token_lifetime_secs,
-    })?;
+    let minted = state.minter.mint(
+        &MintRequest {
+            subject,
+            scopes: &mint_scopes,
+            role,
+            lifetime_secs: state.config.token_lifetime_secs,
+        },
+        profile,
+    )?;
 
     let granted = room_scopes
         .iter()

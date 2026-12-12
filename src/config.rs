@@ -32,6 +32,11 @@ pub struct Config {
     #[arg(long, env = "MOAT_C4M_AUDIENCE", default_value = "moq-relay")]
     pub c4m_audience: String,
 
+    /// Audience claim for c4m-02 tokens (moqx relays). Defaults to the c4m-01 audience.
+    /// The relay must list it under `auth.audiences`.
+    #[arg(long, env = "MOAT_C4M02_AUDIENCE")]
+    pub c4m02_audience: Option<String>,
+
     /// Default token lifetime in seconds.
     #[arg(long, env = "MOAT_TOKEN_LIFETIME", default_value = "3600")]
     pub token_lifetime_secs: u64,
