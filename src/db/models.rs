@@ -35,6 +35,9 @@ pub struct Room {
     pub name: String,
     pub namespace_prefix: String,
     pub visibility: RoomVisibility,
+    /// Tenant (relay deployment) the room belongs to. Stored as NULL for the
+    /// default tenant; API responses always carry the resolved name.
+    pub tenant: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Namespace scopes minted into tokens for this room. Empty means the

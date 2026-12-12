@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::db::{self, MemberRole, RoomScope, RoomVisibility, ScopeAccess};
 use crate::error::AppError;
 use crate::routes::auth::AuthUser;
+use crate::token::Tenant;
 use crate::AppState;
 
 #[derive(Deserialize, ToSchema)]
@@ -28,6 +29,8 @@ pub struct CreateRoomRequest {
     /// Namespace prefixes tokens for this room are scoped to. When omitted,
     /// tokens cover `namespace_prefix` only.
     pub scopes: Option<Vec<RoomScopeRequest>>,
+    /// Tenant (relay deployment) the room belongs to. Defaults to the default tenant.
+    pub tenant: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -46,6 +49,43 @@ pub struct ListRoomsQuery {
     pub limit: Option<i64>,
     /// Offset for pagination.
     pub offset: Option<i64>,
+    /// Only rooms of this tenant. Omit to list every tenant's rooms.
+    pub tenant: Option<String>,
+}
+
+/// What a requested tenant is stored as: None for the default tenant.
+pub(crate) fn tenant_key<'a>(
+    state: &AppState,
+    name: Option<&'a str>,
+) -> Result<Option<&'a str>, AppError> {
+    let Some(name) = name else { return Ok(None) };
+    if state.minter.tenant(name).is_none() {
+        return Err(AppError::BadRequest(format!("unknown tenant {name:?}")));
+    }
+    let is_default = state
+        .minter
+        .default_tenant()
+        .is_some_and(|t| t.name == name);
+    Ok(if is_default { None } else { Some(name) })
+}
+
+/// Fill in the default tenant's name for rooms stored without one.
+pub(crate) fn resolve_tenant(state: &AppState, room: &mut db::Room) {
+    if room.tenant.is_none() {
+        room.tenant = state.minter.default_tenant().map(|t| t.name.clone());
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v2/tenants",
+    responses(
+        (status = 200, description = "Configured tenants, default first", body = Vec<Tenant>),
+    ),
+    tag = "rooms"
+)]
+pub async fn list_tenants(State(state): State<Arc<AppState>>) -> Json<Vec<Tenant>> {
+    Json(state.minter.tenants().cloned().collect())
 }
 
 #[utoipa::path(
@@ -88,7 +128,16 @@ pub async fn create_room(
     let scopes = validate_scopes(body.scopes.unwrap_or_default())?;
 
     let visibility = body.visibility.unwrap_or(RoomVisibility::Public);
-    let room = db::create_room(state.db.pool(), name, ns, visibility, &scopes).await?;
+    let tenant = tenant_key(&state, body.tenant.as_deref())?;
+    let mut room = db::create_room(state.db.pool(), name, ns, visibility, &scopes, tenant)
+        .await
+        .map_err(|e| match &e {
+            sqlx::Error::Database(d) if d.is_unique_violation() => AppError::BadRequest(
+                "a room with this name or namespace prefix already exists in this tenant".into(),
+            ),
+            _ => AppError::Database(e),
+        })?;
+    resolve_tenant(&state, &mut room);
 
     if let Err(e) = db::add_room_member(state.db.pool(), room.id, user_id, MemberRole::Admin).await
     {
@@ -113,7 +162,14 @@ pub async fn list_rooms(
 ) -> Result<Json<Vec<db::Room>>, AppError> {
     let limit = query.limit.unwrap_or(100).clamp(1, 1000);
     let offset = query.offset.unwrap_or(0).max(0);
-    let rooms = db::list_rooms(state.db.pool(), limit, offset).await?;
+    let tenant = match query.tenant.as_deref() {
+        Some(name) => Some(tenant_key(&state, Some(name))?),
+        None => None,
+    };
+    let mut rooms = db::list_rooms(state.db.pool(), limit, offset, tenant).await?;
+    for room in &mut rooms {
+        resolve_tenant(&state, room);
+    }
     Ok(Json(rooms))
 }
 
@@ -131,9 +187,10 @@ pub async fn get_room(
     State(state): State<Arc<AppState>>,
     Path(room_id): Path<Uuid>,
 ) -> Result<Json<db::Room>, AppError> {
-    let room = db::get_room_by_id(state.db.pool(), room_id)
+    let mut room = db::get_room_by_id(state.db.pool(), room_id)
         .await?
         .ok_or_else(|| AppError::NotFound("room not found".into()))?;
+    resolve_tenant(&state, &mut room);
     Ok(Json(room))
 }
 

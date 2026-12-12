@@ -41,6 +41,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/v2/token", post(token::mint_token))
         // Room management
         .route("/v2/rooms", get(rooms::list_rooms).post(rooms::create_room))
+        .route("/v2/tenants", get(rooms::list_tenants))
         .route("/v2/rooms/:room_id", get(rooms::get_room))
         .route(
             "/v2/rooms/:room_id/members",

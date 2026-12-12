@@ -52,12 +52,13 @@ pub async fn create_room(
     namespace_prefix: &str,
     visibility: super::RoomVisibility,
     scopes: &[RoomScope],
+    tenant: Option<&str>,
 ) -> Result<Room, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let mut room = sqlx::query_as::<_, Room>(
         r#"
-        INSERT INTO rooms (id, name, namespace_prefix, visibility, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, NOW(), NOW())
+        INSERT INTO rooms (id, name, namespace_prefix, visibility, tenant, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
         RETURNING *
         "#,
     )
@@ -65,6 +66,7 @@ pub async fn create_room(
     .bind(name)
     .bind(namespace_prefix)
     .bind(visibility)
+    .bind(tenant)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -126,21 +128,49 @@ pub async fn get_room_by_id(pool: &PgPool, room_id: Uuid) -> Result<Option<Room>
     with_scopes(pool, room).await
 }
 
-pub async fn get_room_by_name(pool: &PgPool, name: &str) -> Result<Option<Room>, sqlx::Error> {
-    let room = sqlx::query_as::<_, Room>("SELECT * FROM rooms WHERE name = $1")
-        .bind(name)
-        .fetch_optional(pool)
-        .await?;
+/// Room names are unique per tenant; `tenant` None is the default tenant.
+pub async fn get_room_by_name(
+    pool: &PgPool,
+    name: &str,
+    tenant: Option<&str>,
+) -> Result<Option<Room>, sqlx::Error> {
+    let room = sqlx::query_as::<_, Room>(
+        "SELECT * FROM rooms WHERE name = $1 AND tenant IS NOT DISTINCT FROM $2",
+    )
+    .bind(name)
+    .bind(tenant)
+    .fetch_optional(pool)
+    .await?;
     with_scopes(pool, room).await
 }
 
-pub async fn list_rooms(pool: &PgPool, limit: i64, offset: i64) -> Result<Vec<Room>, sqlx::Error> {
-    let mut rooms =
-        sqlx::query_as::<_, Room>("SELECT * FROM rooms ORDER BY name LIMIT $1 OFFSET $2")
+/// List rooms, optionally only one tenant's: `Some(None)` is the default
+/// tenant (stored as NULL), `Some(Some(name))` another one.
+pub async fn list_rooms(
+    pool: &PgPool,
+    limit: i64,
+    offset: i64,
+    tenant: Option<Option<&str>>,
+) -> Result<Vec<Room>, sqlx::Error> {
+    let mut rooms = match tenant {
+        None => {
+            sqlx::query_as::<_, Room>("SELECT * FROM rooms ORDER BY name LIMIT $1 OFFSET $2")
+                .bind(limit)
+                .bind(offset)
+                .fetch_all(pool)
+                .await?
+        }
+        Some(tenant) => {
+            sqlx::query_as::<_, Room>(
+                "SELECT * FROM rooms WHERE tenant IS NOT DISTINCT FROM $3 ORDER BY name LIMIT $1 OFFSET $2",
+            )
             .bind(limit)
             .bind(offset)
+            .bind(tenant)
             .fetch_all(pool)
-            .await?;
+            .await?
+        }
+    };
     attach_scopes(pool, &mut rooms).await?;
     Ok(rooms)
 }

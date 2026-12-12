@@ -28,16 +28,20 @@ pub struct MintTokenRequest {
     pub room_id: String,
     #[schema(value_type = Option<String>)]
     pub role: Option<TokenRole>,
-    /// Token encoding the target relay expects: `c4m-01` (default) or `c4m-02`.
-    #[serde(default)]
+    /// Token encoding the client expects (`c4m-01` or `c4m-02`). Optional: the
+    /// room's tenant decides; a mismatch is refused rather than minted.
     #[schema(value_type = Option<String>)]
-    pub profile: TokenProfile,
+    pub profile: Option<TokenProfile>,
+    /// Tenant to look `room_id` up in when it is a room name. Defaults to the default tenant.
+    pub tenant: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct MintTokenResponse {
     pub token: String,
     pub expires_at: u64,
+    /// Tenant the token was minted for; its relays are the only ones that accept it.
+    pub tenant: String,
     pub scopes: Vec<MintTokenScope>,
     pub dpop: bool,
 }
@@ -66,7 +70,7 @@ pub async fn mint_token(
     AuthUser(user_id): AuthUser,
     Json(body): Json<MintTokenRequest>,
 ) -> Result<Json<MintTokenResponse>, AppError> {
-    let room = get_room_by_id_or_name(state.db.pool(), &body.room_id).await?;
+    let room = get_room_by_id_or_name(&state, &body.room_id, body.tenant.as_deref()).await?;
 
     // Look up user once for both visibility check and token subject
     let user = db::get_user_by_id(state.db.pool(), user_id)
@@ -112,12 +116,14 @@ pub async fn mint_token(
 
     let token_role = resolve_role(body.role, member_role)?;
 
-    let (minted, scopes) = mint_for_room(&state, &room, &user.email, token_role, body.profile)?;
+    let (minted, scopes, tenant) =
+        mint_for_room(&state, &room, &user.email, token_role, body.profile)?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
 
     Ok(Json(MintTokenResponse {
         token: minted.token,
         expires_at,
+        tenant,
         scopes: scopes
             .into_iter()
             .map(|(actions, namespace)| MintTokenScope { actions, namespace })
@@ -131,16 +137,20 @@ pub struct AnonTokenRequest {
     /// Room ID (UUID) or room name
     pub room_id: String,
     pub role: Option<String>,
-    /// Token encoding the target relay expects: `c4m-01` (default) or `c4m-02`.
-    #[serde(default)]
+    /// Token encoding the client expects (`c4m-01` or `c4m-02`). Optional: the
+    /// room's tenant decides; a mismatch is refused rather than minted.
     #[schema(value_type = Option<String>)]
-    pub profile: TokenProfile,
+    pub profile: Option<TokenProfile>,
+    /// Tenant to look `room_id` up in when it is a room name. Defaults to the default tenant.
+    pub tenant: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct AnonTokenResponse {
     pub token: String,
     pub expires_at: u64,
+    /// Tenant the token was minted for; its relays are the only ones that accept it.
+    pub tenant: String,
     pub scopes: Vec<AnonTokenScope>,
     pub dpop: bool,
 }
@@ -177,7 +187,7 @@ pub async fn mint_anonymous(
     )
     .await?;
 
-    let room = get_room_by_id_or_name(state.db.pool(), &body.room_id).await?;
+    let room = get_room_by_id_or_name(&state, &body.room_id, body.tenant.as_deref()).await?;
 
     // Guests can only join public rooms
     match room.visibility {
@@ -213,12 +223,14 @@ pub async fn mint_anonymous(
     };
     db::add_room_member(state.db.pool(), room.id, user.id, member_role).await?;
 
-    let (minted, scopes) = mint_for_room(&state, &room, &user.email, token_role, body.profile)?;
+    let (minted, scopes, tenant) =
+        mint_for_room(&state, &room, &user.email, token_role, body.profile)?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
 
     Ok(Json(AnonTokenResponse {
         token: minted.token,
         expires_at,
+        tenant,
         scopes: scopes
             .into_iter()
             .map(|(actions, namespace)| AnonTokenScope { actions, namespace })
@@ -230,15 +242,35 @@ pub async fn mint_anonymous(
 /// Actions and namespace of one scope a minted token grants.
 type GrantedScope = (Vec<String>, String);
 
-/// Mint a token for every scope of `room`, limited by `role`. Returns the
-/// token and, per granted scope, its actions and namespace for the response.
+/// Mint a token for every scope of `room`, limited by `role`, for the room's
+/// tenant. Returns the token, per granted scope its actions and namespace,
+/// and the tenant name.
 fn mint_for_room(
     state: &AppState,
     room: &db::Room,
     subject: &str,
     role: TokenRole,
-    profile: TokenProfile,
-) -> Result<(MintedToken, Vec<GrantedScope>), AppError> {
+    profile: Option<TokenProfile>,
+) -> Result<(MintedToken, Vec<GrantedScope>, String), AppError> {
+    let tenant = match room.tenant.as_deref() {
+        Some(name) => state.minter.tenant(name),
+        None => state.minter.default_tenant(),
+    }
+    .ok_or_else(|| {
+        AppError::Internal(anyhow::anyhow!(
+            "room {} belongs to tenant {:?}, which is not configured",
+            room.id,
+            room.tenant
+        ))
+    })?;
+    if let Some(profile) = profile {
+        if profile != tenant.profile {
+            return Err(AppError::BadRequest(format!(
+                "room {:?} belongs to tenant {:?}, whose relays verify {} tokens, not {}",
+                room.name, tenant.name, tenant.profile, profile
+            )));
+        }
+    }
     let room_scopes = effective_scopes(room);
     let mint_scopes: Vec<MintScope> = room_scopes
         .iter()
@@ -256,7 +288,7 @@ fn mint_for_room(
             role,
             lifetime_secs: state.config.token_lifetime_secs,
         },
-        profile,
+        &tenant.name,
     )?;
 
     let granted = room_scopes
@@ -271,7 +303,7 @@ fn mint_for_room(
         })
         .collect();
 
-    Ok((minted, granted))
+    Ok((minted, granted, tenant.name.clone()))
 }
 
 /// The room's explicit scopes, or its `namespace_prefix` as a single pubsub scope.
@@ -286,15 +318,18 @@ fn effective_scopes(room: &db::Room) -> Vec<RoomScope> {
     }
 }
 
-/// Look up a room by UUID or by name.
+/// Look up a room by UUID, or by name within `tenant` (default tenant if None).
 async fn get_room_by_id_or_name(
-    pool: &sqlx::PgPool,
+    state: &AppState,
     id_or_name: &str,
+    tenant: Option<&str>,
 ) -> Result<db::Room, AppError> {
+    let pool = state.db.pool();
     let room = if let Ok(room_id) = Uuid::parse_str(id_or_name) {
         db::get_room_by_id(pool, room_id).await?
     } else {
-        db::get_room_by_name(pool, id_or_name).await?
+        let tenant = crate::routes::rooms::tenant_key(state, tenant)?;
+        db::get_room_by_name(pool, id_or_name, tenant).await?
     };
     room.ok_or_else(|| AppError::NotFound("room not found".into()))
 }
@@ -436,6 +471,7 @@ mod tests {
             name: "r".into(),
             namespace_prefix: "app/r".into(),
             visibility: RoomVisibility::Public,
+            tenant: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
             scopes,
