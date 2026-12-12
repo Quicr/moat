@@ -53,12 +53,13 @@ pub async fn create_room(
     visibility: super::RoomVisibility,
     scopes: &[RoomScope],
     org: Option<&str>,
+    created_by: Uuid,
 ) -> Result<Room, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let mut room = sqlx::query_as::<_, Room>(
         r#"
-        INSERT INTO rooms (id, name, namespace_prefix, visibility, org, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
+        INSERT INTO rooms (id, name, namespace_prefix, visibility, org, created_by, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
         RETURNING *
         "#,
     )
@@ -67,6 +68,7 @@ pub async fn create_room(
     .bind(namespace_prefix)
     .bind(visibility)
     .bind(org)
+    .bind(created_by)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -358,4 +360,12 @@ pub async fn create_org(pool: &PgPool, name: &str) -> Result<super::Org, sqlx::E
     .bind(name)
     .fetch_one(pool)
     .await
+}
+
+/// Rooms `user` created, and rooms in total, for the room quotas.
+pub async fn count_rooms(pool: &PgPool, user: Uuid) -> Result<(i64, i64), sqlx::Error> {
+    sqlx::query_as("SELECT COUNT(*) FILTER (WHERE created_by = $1), COUNT(*) FROM rooms")
+        .bind(user)
+        .fetch_one(pool)
+        .await
 }

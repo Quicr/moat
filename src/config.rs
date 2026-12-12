@@ -39,6 +39,19 @@ pub struct Config {
     #[arg(long, env = "MOAT_RELAYS")]
     pub relays: Option<String>,
 
+    /// Bearer token for operator-only endpoints (creating organizations). Unset
+    /// disables them. Generate with: openssl rand -hex 32
+    #[arg(long, env = "MOAT_ADMIN_TOKEN", hide_env_values = true)]
+    pub admin_token: Option<String>,
+
+    /// Rooms one user may create (0 = unlimited). Guests count too.
+    #[arg(long, env = "MOAT_MAX_ROOMS_PER_USER", default_value = "10")]
+    pub max_rooms_per_user: i64,
+
+    /// Rooms moat holds in total before refusing to create more (0 = unlimited).
+    #[arg(long, env = "MOAT_MAX_ROOMS", default_value = "1000")]
+    pub max_rooms: i64,
+
     /// Default token lifetime in seconds.
     #[arg(long, env = "MOAT_TOKEN_LIFETIME", default_value = "3600")]
     pub token_lifetime_secs: u64,

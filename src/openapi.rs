@@ -104,5 +104,10 @@ impl Modify for SecurityAddon {
             "bearer",
             SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
         );
+        // MOAT_ADMIN_TOKEN, for operator-only endpoints.
+        components.add_security_scheme(
+            "admin",
+            SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+        );
     }
 }

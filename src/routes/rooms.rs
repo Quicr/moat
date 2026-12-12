@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -93,6 +93,39 @@ fn is_valid_org_name(name: &str) -> bool {
         && name != DEFAULT_ORG
 }
 
+/// Operator-only endpoints take `Authorization: Bearer <MOAT_ADMIN_TOKEN>`.
+/// Without MOAT_ADMIN_TOKEN they are disabled.
+fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<(), AppError> {
+    let Some(expected) = state
+        .config
+        .admin_token
+        .as_deref()
+        .filter(|t| !t.is_empty())
+    else {
+        return Err(AppError::Forbidden(
+            "organizations are created by the operator; this server has no admin token".into(),
+        ));
+    };
+    let given = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| AppError::Unauthorized("missing admin token".into()))?;
+    // Compare without an early exit, so timing does not reveal a matching prefix.
+    let matches = given.len() == expected.len()
+        && given
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if !matches {
+        return Err(AppError::Forbidden(
+            "organizations are created by the operator".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct CreateOrgRequest {
     pub name: String,
@@ -115,16 +148,18 @@ pub async fn list_orgs(State(state): State<Arc<AppState>>) -> Result<Json<Vec<db
     responses(
         (status = 201, description = "Organization created", body = db::Org),
         (status = 400, description = "Invalid or taken name"),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Missing admin token"),
+        (status = 403, description = "Wrong admin token, or MOAT_ADMIN_TOKEN unset"),
     ),
-    security(("bearer" = [])),
+    security(("admin" = [])),
     tag = "rooms"
 )]
 pub async fn create_org(
     State(state): State<Arc<AppState>>,
-    AuthUser(_user_id): AuthUser,
+    headers: HeaderMap,
     Json(body): Json<CreateOrgRequest>,
 ) -> Result<(StatusCode, Json<db::Org>), AppError> {
+    require_admin(&state, &headers)?;
     let name = body.name.trim();
     if !is_valid_org_name(name) {
         return Err(AppError::BadRequest(
@@ -194,9 +229,21 @@ pub async fn create_room(
 
     let scopes = validate_scopes(body.scopes.unwrap_or_default())?;
 
+    let (mine, total) = db::count_rooms(state.db.pool(), user_id).await?;
+    if state.config.max_rooms_per_user > 0 && mine >= state.config.max_rooms_per_user {
+        return Err(AppError::Forbidden(format!(
+            "you have created {mine} rooms, the most one account may create"
+        )));
+    }
+    if state.config.max_rooms > 0 && total >= state.config.max_rooms {
+        return Err(AppError::Forbidden(
+            "this server has reached its room limit".into(),
+        ));
+    }
+
     let visibility = body.visibility.unwrap_or(RoomVisibility::Public);
     let org = org_key(&state, body.org.as_deref()).await?;
-    let mut room = db::create_room(state.db.pool(), name, ns, visibility, &scopes, org)
+    let mut room = db::create_room(state.db.pool(), name, ns, visibility, &scopes, org, user_id)
         .await
         .map_err(|e| match &e {
             sqlx::Error::Database(d) if d.is_unique_violation() => AppError::BadRequest(
