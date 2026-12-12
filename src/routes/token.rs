@@ -23,6 +23,43 @@ use crate::token::{MintRequest, MintScope, MintedToken, TokenProfile, TokenRole}
 use crate::AppState;
 use chrono::Utc;
 
+#[derive(Serialize, ToSchema)]
+pub struct TokenKeysResponse {
+    /// `iss` of every token moat mints.
+    pub issuer: String,
+    pub keys: Vec<TokenKey>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TokenKey {
+    pub alg: String,
+    /// SPKI PEM, as relays such as moqx take it (`auth.es256_keys[].public_key_file`).
+    pub public_key_pem: String,
+}
+
+/// The public key tokens are signed with, so relays and validators (catapult)
+/// can check them without asking the operator.
+#[utoipa::path(
+    get,
+    path = "/v2/keys",
+    responses((status = 200, description = "Token signing keys", body = TokenKeysResponse)),
+    tag = "token"
+)]
+pub async fn token_keys(State(state): State<Arc<AppState>>) -> Json<TokenKeysResponse> {
+    Json(TokenKeysResponse {
+        issuer: state.config.c4m_issuer.clone(),
+        keys: state
+            .minter
+            .public_key_pem()
+            .map(|pem| TokenKey {
+                alg: "ES256".into(),
+                public_key_pem: pem.into(),
+            })
+            .into_iter()
+            .collect(),
+    })
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct MintTokenRequest {
     pub room_id: String,

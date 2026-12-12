@@ -169,6 +169,8 @@ pub trait TokenMinter: Send + Sync {
 
 pub struct MinterRegistry {
     relays: Vec<(Relay, Box<dyn TokenMinter>)>,
+    /// SPKI PEM of the ES256 key tokens are signed with, for relays and validators.
+    public_key_pem: Option<String>,
 }
 
 impl MinterRegistry {
@@ -176,9 +178,20 @@ impl MinterRegistry {
         let relays = parse_relays(config.relays.as_deref(), &config.c4m_audience)?;
         let Some(ref key_path) = config.c4m_private_key else {
             tracing::warn!("no token minter configured — token endpoint will fail");
-            return Ok(Self { relays: Vec::new() });
+            return Ok(Self {
+                relays: Vec::new(),
+                public_key_pem: None,
+            });
         };
         let pem = std::fs::read_to_string(key_path)?;
+        let public_key_pem = {
+            use p256::pkcs8::{DecodePrivateKey, EncodePublicKey, LineEnding};
+            p256::ecdsa::SigningKey::from_pkcs8_pem(&pem)
+                .map_err(|e| anyhow::anyhow!("invalid ES256 private key PEM: {e}"))?
+                .verifying_key()
+                .to_public_key_pem(LineEnding::LF)
+                .map_err(|e| anyhow::anyhow!("cannot encode the public key: {e}"))?
+        };
         let mut minters: Vec<(Relay, Box<dyn TokenMinter>)> = Vec::new();
         for relay in relays {
             let minter: Box<dyn TokenMinter> = match relay.profile {
@@ -203,7 +216,15 @@ impl MinterRegistry {
             );
             minters.push((relay, minter));
         }
-        Ok(Self { relays: minters })
+        Ok(Self {
+            relays: minters,
+            public_key_pem: Some(public_key_pem),
+        })
+    }
+
+    /// The public key tokens verify with, if a signing key is configured.
+    pub fn public_key_pem(&self) -> Option<&str> {
+        self.public_key_pem.as_deref()
     }
 
     /// Configured relays, default first.

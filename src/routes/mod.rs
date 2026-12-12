@@ -39,6 +39,7 @@ pub fn router() -> Router<Arc<AppState>> {
         )
         // Token minting
         .route("/v2/token", post(token::mint_token))
+        .route("/v2/keys", get(token::token_keys))
         // Room management
         .route("/v2/rooms", get(rooms::list_rooms).post(rooms::create_room))
         .route("/v2/relays", get(rooms::list_relays))
