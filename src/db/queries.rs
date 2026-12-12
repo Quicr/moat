@@ -52,12 +52,12 @@ pub async fn create_room(
     namespace_prefix: &str,
     visibility: super::RoomVisibility,
     scopes: &[RoomScope],
-    tenant: Option<&str>,
+    org: Option<&str>,
 ) -> Result<Room, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let mut room = sqlx::query_as::<_, Room>(
         r#"
-        INSERT INTO rooms (id, name, namespace_prefix, visibility, tenant, created_at, updated_at)
+        INSERT INTO rooms (id, name, namespace_prefix, visibility, org, created_at, updated_at)
         VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
         RETURNING *
         "#,
@@ -66,7 +66,7 @@ pub async fn create_room(
     .bind(name)
     .bind(namespace_prefix)
     .bind(visibility)
-    .bind(tenant)
+    .bind(org)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -128,31 +128,31 @@ pub async fn get_room_by_id(pool: &PgPool, room_id: Uuid) -> Result<Option<Room>
     with_scopes(pool, room).await
 }
 
-/// Room names are unique per tenant; `tenant` None is the default tenant.
+/// Room names are unique per org; `org` None is the default org.
 pub async fn get_room_by_name(
     pool: &PgPool,
     name: &str,
-    tenant: Option<&str>,
+    org: Option<&str>,
 ) -> Result<Option<Room>, sqlx::Error> {
     let room = sqlx::query_as::<_, Room>(
-        "SELECT * FROM rooms WHERE name = $1 AND tenant IS NOT DISTINCT FROM $2",
+        "SELECT * FROM rooms WHERE name = $1 AND org IS NOT DISTINCT FROM $2",
     )
     .bind(name)
-    .bind(tenant)
+    .bind(org)
     .fetch_optional(pool)
     .await?;
     with_scopes(pool, room).await
 }
 
-/// List rooms, optionally only one tenant's: `Some(None)` is the default
-/// tenant (stored as NULL), `Some(Some(name))` another one.
+/// List rooms, optionally only one org's: `Some(None)` is the default org
+/// (stored as NULL), `Some(Some(name))` another one.
 pub async fn list_rooms(
     pool: &PgPool,
     limit: i64,
     offset: i64,
-    tenant: Option<Option<&str>>,
+    org: Option<Option<&str>>,
 ) -> Result<Vec<Room>, sqlx::Error> {
-    let mut rooms = match tenant {
+    let mut rooms = match org {
         None => {
             sqlx::query_as::<_, Room>("SELECT * FROM rooms ORDER BY name LIMIT $1 OFFSET $2")
                 .bind(limit)
@@ -160,13 +160,13 @@ pub async fn list_rooms(
                 .fetch_all(pool)
                 .await?
         }
-        Some(tenant) => {
+        Some(org) => {
             sqlx::query_as::<_, Room>(
-                "SELECT * FROM rooms WHERE tenant IS NOT DISTINCT FROM $3 ORDER BY name LIMIT $1 OFFSET $2",
+                "SELECT * FROM rooms WHERE org IS NOT DISTINCT FROM $3 ORDER BY name LIMIT $1 OFFSET $2",
             )
             .bind(limit)
             .bind(offset)
-            .bind(tenant)
+            .bind(org)
             .fetch_all(pool)
             .await?
         }
@@ -336,4 +336,26 @@ pub async fn redeem_invite_atomic(
 
     tx.commit().await?;
     Ok(true)
+}
+
+pub async fn list_orgs(pool: &PgPool) -> Result<Vec<super::Org>, sqlx::Error> {
+    sqlx::query_as::<_, super::Org>("SELECT * FROM orgs ORDER BY name")
+        .fetch_all(pool)
+        .await
+}
+
+pub async fn get_org(pool: &PgPool, name: &str) -> Result<Option<super::Org>, sqlx::Error> {
+    sqlx::query_as::<_, super::Org>("SELECT * FROM orgs WHERE name = $1")
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn create_org(pool: &PgPool, name: &str) -> Result<super::Org, sqlx::Error> {
+    sqlx::query_as::<_, super::Org>(
+        "INSERT INTO orgs (name, created_at) VALUES ($1, NOW()) RETURNING *",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
 }

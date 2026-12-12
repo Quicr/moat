@@ -28,16 +28,16 @@ pub struct Config {
     #[arg(long, env = "MOAT_C4M_ISSUER", default_value = "moat")]
     pub c4m_issuer: String,
 
-    /// Audience claim for minted C4M tokens when MOAT_TENANTS is unset.
+    /// Audience claim for minted C4M tokens when MOAT_RELAYS is unset.
     #[arg(long, env = "MOAT_C4M_AUDIENCE", default_value = "moq-relay")]
     pub c4m_audience: String,
 
-    /// Tenants tokens are minted for, as comma-separated `name=profile:audience`
+    /// Relays tokens are minted for, as comma-separated `name=profile:audience`
     /// (profile `c4m-01` or `c4m-02`), e.g. `cloudflare=c4m-01:<relay uid>,moqx=c4m-02:moqx`.
-    /// The first is the default: rooms without a tenant belong to it. Unset means one
-    /// tenant, `default`, minting c4m-01 tokens for MOAT_C4M_AUDIENCE.
-    #[arg(long, env = "MOAT_TENANTS")]
-    pub tenants: Option<String>,
+    /// A token request names its relay; the first is the default. Unset means one
+    /// relay, `default`, minting c4m-01 tokens for MOAT_C4M_AUDIENCE.
+    #[arg(long, env = "MOAT_RELAYS")]
+    pub relays: Option<String>,
 
     /// Default token lifetime in seconds.
     #[arg(long, env = "MOAT_TOKEN_LIFETIME", default_value = "3600")]

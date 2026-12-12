@@ -35,9 +35,9 @@ pub struct Room {
     pub name: String,
     pub namespace_prefix: String,
     pub visibility: RoomVisibility,
-    /// Tenant (relay deployment) the room belongs to. Stored as NULL for the
-    /// default tenant; API responses always carry the resolved name.
-    pub tenant: Option<String>,
+    /// Organization the room belongs to. Stored as NULL for the default org;
+    /// API responses always carry the resolved name.
+    pub org: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Namespace scopes minted into tokens for this room. Empty means the
@@ -205,4 +205,11 @@ mod tests {
         assert!(serde_json::from_str::<MemberRole>("\"Admin\"").is_err());
         assert!(serde_json::from_str::<MemberRole>("\"PUBLISHER\"").is_err());
     }
+}
+
+/// An organization: a group of rooms, chosen by the user in the client.
+#[derive(Debug, Clone, FromRow, Serialize, ToSchema)]
+pub struct Org {
+    pub name: String,
+    pub created_at: DateTime<Utc>,
 }

@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::db::{self, MemberRole, RoomScope, RoomVisibility, ScopeAccess};
 use crate::error::AppError;
 use crate::routes::auth::AuthUser;
-use crate::token::Tenant;
+use crate::token::Relay;
 use crate::AppState;
 
 #[derive(Deserialize, ToSchema)]
@@ -29,8 +29,8 @@ pub struct CreateRoomRequest {
     /// Namespace prefixes tokens for this room are scoped to. When omitted,
     /// tokens cover `namespace_prefix` only.
     pub scopes: Option<Vec<RoomScopeRequest>>,
-    /// Tenant (relay deployment) the room belongs to. Defaults to the default tenant.
-    pub tenant: Option<String>,
+    /// Organization the room belongs to. Defaults to the default org.
+    pub org: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -49,43 +49,110 @@ pub struct ListRoomsQuery {
     pub limit: Option<i64>,
     /// Offset for pagination.
     pub offset: Option<i64>,
-    /// Only rooms of this tenant. Omit to list every tenant's rooms.
-    pub tenant: Option<String>,
+    /// Only rooms of this organization (`default` for the default org). Omit to list all.
+    pub org: Option<String>,
 }
 
-/// What a requested tenant is stored as: None for the default tenant.
-pub(crate) fn tenant_key<'a>(
+/// The org rooms belong to when none is named; stored as NULL.
+pub(crate) const DEFAULT_ORG: &str = "default";
+
+/// What a requested org is stored as: None for the default org. Other orgs
+/// must exist (POST /v2/orgs).
+pub(crate) async fn org_key<'a>(
     state: &AppState,
     name: Option<&'a str>,
 ) -> Result<Option<&'a str>, AppError> {
-    let Some(name) = name else { return Ok(None) };
-    if state.minter.tenant(name).is_none() {
-        return Err(AppError::BadRequest(format!("unknown tenant {name:?}")));
+    match name {
+        None | Some(DEFAULT_ORG) => Ok(None),
+        Some(name) => {
+            if db::get_org(state.db.pool(), name).await?.is_none() {
+                return Err(AppError::NotFound(format!(
+                    "organization {name:?} not found"
+                )));
+            }
+            Ok(Some(name))
+        }
     }
-    let is_default = state
-        .minter
-        .default_tenant()
-        .is_some_and(|t| t.name == name);
-    Ok(if is_default { None } else { Some(name) })
 }
 
-/// Fill in the default tenant's name for rooms stored without one.
-pub(crate) fn resolve_tenant(state: &AppState, room: &mut db::Room) {
-    if room.tenant.is_none() {
-        room.tenant = state.minter.default_tenant().map(|t| t.name.clone());
+/// Fill in the default org's name for rooms stored without one.
+pub(crate) fn resolve_org(room: &mut db::Room) {
+    if room.org.is_none() {
+        room.org = Some(DEFAULT_ORG.into());
     }
+}
+
+/// Lowercase letters, digits and dashes, 1-48 long, starting with a letter or digit.
+fn is_valid_org_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= 48
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && name != DEFAULT_ORG
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreateOrgRequest {
+    pub name: String,
 }
 
 #[utoipa::path(
     get,
-    path = "/v2/tenants",
+    path = "/v2/orgs",
+    responses((status = 200, description = "Organizations; the default org is not listed", body = Vec<db::Org>)),
+    tag = "rooms"
+)]
+pub async fn list_orgs(State(state): State<Arc<AppState>>) -> Result<Json<Vec<db::Org>>, AppError> {
+    Ok(Json(db::list_orgs(state.db.pool()).await?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v2/orgs",
+    request_body = CreateOrgRequest,
     responses(
-        (status = 200, description = "Configured tenants, default first", body = Vec<Tenant>),
+        (status = 201, description = "Organization created", body = db::Org),
+        (status = 400, description = "Invalid or taken name"),
+        (status = 401, description = "Unauthorized"),
+    ),
+    security(("bearer" = [])),
+    tag = "rooms"
+)]
+pub async fn create_org(
+    State(state): State<Arc<AppState>>,
+    AuthUser(_user_id): AuthUser,
+    Json(body): Json<CreateOrgRequest>,
+) -> Result<(StatusCode, Json<db::Org>), AppError> {
+    let name = body.name.trim();
+    if !is_valid_org_name(name) {
+        return Err(AppError::BadRequest(
+            "organization names are 1-48 lowercase letters, digits or dashes, and not \"default\""
+                .into(),
+        ));
+    }
+    let org = db::create_org(state.db.pool(), name)
+        .await
+        .map_err(|e| match &e {
+            sqlx::Error::Database(d) if d.is_unique_violation() => {
+                AppError::BadRequest(format!("organization {name:?} already exists"))
+            }
+            _ => AppError::Database(e),
+        })?;
+    Ok((StatusCode::CREATED, Json(org)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v2/relays",
+    responses(
+        (status = 200, description = "Relays tokens can be minted for, default first", body = Vec<Relay>),
     ),
     tag = "rooms"
 )]
-pub async fn list_tenants(State(state): State<Arc<AppState>>) -> Json<Vec<Tenant>> {
-    Json(state.minter.tenants().cloned().collect())
+pub async fn list_relays(State(state): State<Arc<AppState>>) -> Json<Vec<Relay>> {
+    Json(state.minter.relays().cloned().collect())
 }
 
 #[utoipa::path(
@@ -128,16 +195,17 @@ pub async fn create_room(
     let scopes = validate_scopes(body.scopes.unwrap_or_default())?;
 
     let visibility = body.visibility.unwrap_or(RoomVisibility::Public);
-    let tenant = tenant_key(&state, body.tenant.as_deref())?;
-    let mut room = db::create_room(state.db.pool(), name, ns, visibility, &scopes, tenant)
+    let org = org_key(&state, body.org.as_deref()).await?;
+    let mut room = db::create_room(state.db.pool(), name, ns, visibility, &scopes, org)
         .await
         .map_err(|e| match &e {
             sqlx::Error::Database(d) if d.is_unique_violation() => AppError::BadRequest(
-                "a room with this name or namespace prefix already exists in this tenant".into(),
+                "a room with this name or namespace prefix already exists in this organization"
+                    .into(),
             ),
             _ => AppError::Database(e),
         })?;
-    resolve_tenant(&state, &mut room);
+    resolve_org(&mut room);
 
     if let Err(e) = db::add_room_member(state.db.pool(), room.id, user_id, MemberRole::Admin).await
     {
@@ -162,13 +230,13 @@ pub async fn list_rooms(
 ) -> Result<Json<Vec<db::Room>>, AppError> {
     let limit = query.limit.unwrap_or(100).clamp(1, 1000);
     let offset = query.offset.unwrap_or(0).max(0);
-    let tenant = match query.tenant.as_deref() {
-        Some(name) => Some(tenant_key(&state, Some(name))?),
+    let org = match query.org.as_deref() {
+        Some(name) => Some(org_key(&state, Some(name)).await?),
         None => None,
     };
-    let mut rooms = db::list_rooms(state.db.pool(), limit, offset, tenant).await?;
+    let mut rooms = db::list_rooms(state.db.pool(), limit, offset, org).await?;
     for room in &mut rooms {
-        resolve_tenant(&state, room);
+        resolve_org(room);
     }
     Ok(Json(rooms))
 }
@@ -190,7 +258,7 @@ pub async fn get_room(
     let mut room = db::get_room_by_id(state.db.pool(), room_id)
         .await?
         .ok_or_else(|| AppError::NotFound("room not found".into()))?;
-    resolve_tenant(&state, &mut room);
+    resolve_org(&mut room);
     Ok(Json(room))
 }
 
@@ -313,6 +381,16 @@ fn is_valid_namespace(ns: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn org_names() {
+        for ok in ["acme", "a", "team-7", "0day"] {
+            assert!(is_valid_org_name(ok), "{ok}");
+        }
+        for bad in ["", "Acme", "-x", "a b", "a/b", "default", &"x".repeat(49)] {
+            assert!(!is_valid_org_name(bad), "{bad}");
+        }
+    }
 
     fn scope(ns: &str, access: Option<ScopeAccess>) -> RoomScopeRequest {
         RoomScopeRequest {

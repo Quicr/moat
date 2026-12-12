@@ -7,10 +7,9 @@
 //! formats. Currently supports C4M (CAT4MoQT) with COSE_Sign1 encoding, in
 //! two profiles: c4m-01 (Cloudflare) and c4m-02 (catapult relays such as moqx).
 //!
-//! Tokens are minted per tenant. A tenant is one relay deployment: a name,
-//! the token profile its relays verify, and the `aud` they expect. Each room
-//! belongs to one tenant, so a room's token only ever works on its tenant's
-//! relays.
+//! Tokens are minted for a relay: a configured name, the token profile that
+//! relay verifies, and the `aud` it expects. Rooms do not belong to a relay;
+//! the client names the relay it is about to connect to.
 
 mod c4m;
 mod c4m02;
@@ -64,51 +63,51 @@ impl std::str::FromStr for TokenProfile {
     }
 }
 
-/// One relay deployment that tokens are minted for.
+/// A relay (deployment) tokens can be minted for.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
-pub struct Tenant {
+pub struct Relay {
     pub name: String,
     pub profile: TokenProfile,
     pub audience: String,
 }
 
-/// Parse `MOAT_TENANTS`: comma-separated `name=profile:audience` entries, the
-/// first being the default tenant (rooms created before tenants existed
-/// belong to it). Unset means one tenant, `default`, minting c4m-01 tokens
-/// for `default_audience`, which is how moat behaved before tenants.
-pub fn parse_tenants(spec: Option<&str>, default_audience: &str) -> anyhow::Result<Vec<Tenant>> {
+/// Parse `MOAT_RELAYS`: comma-separated `name=profile:audience` entries, the
+/// first being the default relay (used when a request names none). Unset
+/// means one relay, `default`, minting c4m-01 tokens for `default_audience`,
+/// which is how moat behaved before relays were configurable.
+pub fn parse_relays(spec: Option<&str>, default_audience: &str) -> anyhow::Result<Vec<Relay>> {
     let Some(spec) = spec.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(vec![Tenant {
+        return Ok(vec![Relay {
             name: "default".into(),
             profile: TokenProfile::C4m01,
             audience: default_audience.into(),
         }]);
     };
-    let mut tenants: Vec<Tenant> = Vec::new();
+    let mut relays: Vec<Relay> = Vec::new();
     for entry in spec.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         let (name, rest) = entry
             .split_once('=')
-            .ok_or_else(|| anyhow::anyhow!("tenant {entry:?}: expected name=profile:audience"))?;
+            .ok_or_else(|| anyhow::anyhow!("relay {entry:?}: expected name=profile:audience"))?;
         let (profile, audience) = rest
             .split_once(':')
-            .ok_or_else(|| anyhow::anyhow!("tenant {entry:?}: expected name=profile:audience"))?;
+            .ok_or_else(|| anyhow::anyhow!("relay {entry:?}: expected name=profile:audience"))?;
         let (name, audience) = (name.trim(), audience.trim());
         if name.is_empty() || audience.is_empty() {
-            anyhow::bail!("tenant {entry:?}: name and audience must not be empty");
+            anyhow::bail!("relay {entry:?}: name and audience must not be empty");
         }
-        if tenants.iter().any(|t| t.name == name) {
-            anyhow::bail!("tenant {name:?} is listed twice");
+        if relays.iter().any(|t| t.name == name) {
+            anyhow::bail!("relay {name:?} is listed twice");
         }
-        tenants.push(Tenant {
+        relays.push(Relay {
             name: name.into(),
             profile: profile.trim().parse()?,
             audience: audience.into(),
         });
     }
-    if tenants.is_empty() {
-        anyhow::bail!("MOAT_TENANTS lists no tenants");
+    if relays.is_empty() {
+        anyhow::bail!("MOAT_RELAYS lists no relays");
     }
-    Ok(tenants)
+    Ok(relays)
 }
 
 #[derive(Debug, Clone)]
@@ -169,80 +168,82 @@ pub trait TokenMinter: Send + Sync {
 }
 
 pub struct MinterRegistry {
-    tenants: Vec<(Tenant, Box<dyn TokenMinter>)>,
+    relays: Vec<(Relay, Box<dyn TokenMinter>)>,
 }
 
 impl MinterRegistry {
     pub fn from_config(config: &Config) -> anyhow::Result<Self> {
-        let tenants = parse_tenants(config.tenants.as_deref(), &config.c4m_audience)?;
+        let relays = parse_relays(config.relays.as_deref(), &config.c4m_audience)?;
         let Some(ref key_path) = config.c4m_private_key else {
             tracing::warn!("no token minter configured — token endpoint will fail");
-            return Ok(Self {
-                tenants: Vec::new(),
-            });
+            return Ok(Self { relays: Vec::new() });
         };
         let pem = std::fs::read_to_string(key_path)?;
-        let mut minters: Vec<(Tenant, Box<dyn TokenMinter>)> = Vec::new();
-        for tenant in tenants {
-            let minter: Box<dyn TokenMinter> = match tenant.profile {
+        let mut minters: Vec<(Relay, Box<dyn TokenMinter>)> = Vec::new();
+        for relay in relays {
+            let minter: Box<dyn TokenMinter> = match relay.profile {
                 TokenProfile::C4m01 => Box::new(C4mMinter::new(
                     &pem,
                     config.c4m_issuer.clone(),
-                    tenant.audience.clone(),
+                    relay.audience.clone(),
                     config.token_lifetime_secs,
                 )?),
                 TokenProfile::C4m02 => Box::new(C4m02Minter::new(
                     &pem,
                     config.c4m_issuer.clone(),
-                    tenant.audience.clone(),
+                    relay.audience.clone(),
                     config.token_lifetime_secs,
                 )?),
             };
             tracing::info!(
-                tenant = %tenant.name,
-                profile = ?tenant.profile,
-                audience = %tenant.audience,
-                "C4M tenant enabled"
+                relay = %relay.name,
+                profile = %relay.profile,
+                audience = %relay.audience,
+                "C4M relay enabled"
             );
-            minters.push((tenant, minter));
+            minters.push((relay, minter));
         }
-        Ok(Self { tenants: minters })
+        Ok(Self { relays: minters })
     }
 
-    /// Configured tenants, default first.
-    pub fn tenants(&self) -> impl Iterator<Item = &Tenant> {
-        self.tenants.iter().map(|(t, _)| t)
+    /// Configured relays, default first.
+    pub fn relays(&self) -> impl Iterator<Item = &Relay> {
+        self.relays.iter().map(|(r, _)| r)
     }
 
-    pub fn tenant(&self, name: &str) -> Option<&Tenant> {
-        self.tenants().find(|t| t.name == name)
+    pub fn relay(&self, name: &str) -> Option<&Relay> {
+        self.relays().find(|r| r.name == name)
     }
 
-    /// The tenant rooms without one belong to.
-    pub fn default_tenant(&self) -> Option<&Tenant> {
-        self.tenants().next()
+    /// The relay a request that names none gets: the first one with `profile`
+    /// when a profile is given, else the default (first) relay.
+    pub fn pick(&self, profile: Option<TokenProfile>) -> Option<&Relay> {
+        match profile {
+            Some(p) => self.relays().find(|r| r.profile == p),
+            None => self.relays().next(),
+        }
     }
 
-    pub fn mint(&self, request: &MintRequest, tenant: &str) -> anyhow::Result<MintedToken> {
+    pub fn mint(&self, request: &MintRequest, relay: &str) -> anyhow::Result<MintedToken> {
         let (_, minter) = self
-            .tenants
+            .relays
             .iter()
-            .find(|(t, _)| t.name == tenant)
-            .ok_or_else(|| anyhow::anyhow!("no token minter configured for tenant {tenant:?}"))?;
+            .find(|(r, _)| r.name == relay)
+            .ok_or_else(|| anyhow::anyhow!("no token minter configured for relay {relay:?}"))?;
         minter.mint(request)
     }
 }
 
 #[cfg(test)]
-mod tenant_tests {
+mod relay_tests {
     use super::*;
 
     #[test]
-    fn unset_is_one_c4m01_default_tenant() {
-        let t = parse_tenants(None, "relay-uid").unwrap();
+    fn unset_is_one_c4m01_default_relay() {
+        let t = parse_relays(None, "relay-uid").unwrap();
         assert_eq!(
             t,
-            vec![Tenant {
+            vec![Relay {
                 name: "default".into(),
                 profile: TokenProfile::C4m01,
                 audience: "relay-uid".into()
@@ -251,8 +252,8 @@ mod tenant_tests {
     }
 
     #[test]
-    fn parses_tenants_in_order() {
-        let t = parse_tenants(Some("cloudflare=c4m-01:abc, moqx=c4m-02:moqx"), "x").unwrap();
+    fn parses_relays_in_order() {
+        let t = parse_relays(Some("cloudflare=c4m-01:abc, moqx=c4m-02:moqx"), "x").unwrap();
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].name, "cloudflare");
         assert_eq!(t[0].profile, TokenProfile::C4m01);
@@ -263,9 +264,9 @@ mod tenant_tests {
 
     #[test]
     fn rejects_bad_specs() {
-        assert!(parse_tenants(Some("moqx"), "x").is_err());
-        assert!(parse_tenants(Some("moqx=c4m-03:moqx"), "x").is_err());
-        assert!(parse_tenants(Some("a=c4m-01:x,a=c4m-02:y"), "x").is_err());
-        assert!(parse_tenants(Some("=c4m-01:x"), "x").is_err());
+        assert!(parse_relays(Some("moqx"), "x").is_err());
+        assert!(parse_relays(Some("moqx=c4m-03:moqx"), "x").is_err());
+        assert!(parse_relays(Some("a=c4m-01:x,a=c4m-02:y"), "x").is_err());
+        assert!(parse_relays(Some("=c4m-01:x"), "x").is_err());
     }
 }
