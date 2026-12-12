@@ -19,6 +19,9 @@ use utoipa::{Modify, OpenApi};
         crate::routes::token::mint_anonymous,
         crate::routes::rooms::create_room,
         crate::routes::rooms::list_rooms,
+        crate::routes::rooms::list_relays,
+        crate::routes::rooms::list_orgs,
+        crate::routes::rooms::create_org,
         crate::routes::rooms::get_room,
         crate::routes::rooms::add_member,
         crate::routes::rooms::list_members,
@@ -46,6 +49,10 @@ use utoipa::{Modify, OpenApi};
         crate::routes::privacypass::ChallengeRequest,
         crate::routes::privacypass::ChallengeResponse,
         crate::db::Room,
+        crate::token::Relay,
+        crate::db::Org,
+        crate::routes::rooms::CreateOrgRequest,
+        crate::token::TokenProfile,
         crate::db::RoomScope,
         crate::db::ScopeAccess,
         crate::db::RoomMember,
@@ -95,6 +102,11 @@ impl Modify for SecurityAddon {
         let components = openapi.components.get_or_insert_default();
         components.add_security_scheme(
             "bearer",
+            SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+        );
+        // MOAT_ADMIN_TOKEN, for operator-only endpoints.
+        components.add_security_scheme(
+            "admin",
             SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
         );
     }

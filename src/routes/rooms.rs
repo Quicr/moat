@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::db::{self, MemberRole, RoomScope, RoomVisibility, ScopeAccess};
 use crate::error::AppError;
 use crate::routes::auth::AuthUser;
+use crate::token::Relay;
 use crate::AppState;
 
 #[derive(Deserialize, ToSchema)]
@@ -28,6 +29,8 @@ pub struct CreateRoomRequest {
     /// Namespace prefixes tokens for this room are scoped to. When omitted,
     /// tokens cover `namespace_prefix` only.
     pub scopes: Option<Vec<RoomScopeRequest>>,
+    /// Organization the room belongs to (required; must exist).
+    pub org: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -46,6 +49,128 @@ pub struct ListRoomsQuery {
     pub limit: Option<i64>,
     /// Offset for pagination.
     pub offset: Option<i64>,
+    /// Only rooms of this organization. Omit to list all.
+    pub org: Option<String>,
+}
+
+/// The org a request names, which must exist (POST /v2/orgs). Every room belongs to one.
+pub(crate) async fn require_org<'a>(
+    state: &AppState,
+    name: Option<&'a str>,
+) -> Result<&'a str, AppError> {
+    let name = name.ok_or_else(|| AppError::BadRequest("org is required".into()))?;
+    if db::get_org(state.db.pool(), name).await?.is_none() {
+        return Err(AppError::NotFound(format!(
+            "organization {name:?} not found"
+        )));
+    }
+    Ok(name)
+}
+
+/// Lowercase letters, digits and dashes, 1-48 long, starting with a letter or digit.
+fn is_valid_org_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= 48
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// Operator-only endpoints take `Authorization: Bearer <MOAT_ADMIN_TOKEN>`.
+/// Without MOAT_ADMIN_TOKEN they are disabled.
+fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<(), AppError> {
+    let Some(expected) = state
+        .config
+        .admin_token
+        .as_deref()
+        .filter(|t| !t.is_empty())
+    else {
+        return Err(AppError::Forbidden(
+            "organizations are created by the operator; this server has no admin token".into(),
+        ));
+    };
+    let given = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| AppError::Unauthorized("missing admin token".into()))?;
+    // Compare without an early exit, so timing does not reveal a matching prefix.
+    let matches = given.len() == expected.len()
+        && given
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if !matches {
+        return Err(AppError::Forbidden(
+            "organizations are created by the operator".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct CreateOrgRequest {
+    pub name: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/v2/orgs",
+    responses((status = 200, description = "Organizations", body = Vec<db::Org>)),
+    tag = "rooms"
+)]
+pub async fn list_orgs(State(state): State<Arc<AppState>>) -> Result<Json<Vec<db::Org>>, AppError> {
+    Ok(Json(db::list_orgs(state.db.pool()).await?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v2/orgs",
+    request_body = CreateOrgRequest,
+    responses(
+        (status = 201, description = "Organization created", body = db::Org),
+        (status = 400, description = "Invalid or taken name"),
+        (status = 401, description = "Missing admin token"),
+        (status = 403, description = "Wrong admin token, or MOAT_ADMIN_TOKEN unset"),
+    ),
+    security(("admin" = [])),
+    tag = "rooms"
+)]
+pub async fn create_org(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<CreateOrgRequest>,
+) -> Result<(StatusCode, Json<db::Org>), AppError> {
+    require_admin(&state, &headers)?;
+    let name = body.name.trim();
+    if !is_valid_org_name(name) {
+        return Err(AppError::BadRequest(
+            "organization names are 1-48 lowercase letters, digits or dashes".into(),
+        ));
+    }
+    let org = db::create_org(state.db.pool(), name)
+        .await
+        .map_err(|e| match &e {
+            sqlx::Error::Database(d) if d.is_unique_violation() => {
+                AppError::BadRequest(format!("organization {name:?} already exists"))
+            }
+            _ => AppError::Database(e),
+        })?;
+    Ok((StatusCode::CREATED, Json(org)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v2/relays",
+    responses(
+        (status = 200, description = "Relays tokens can be minted for, default first", body = Vec<Relay>),
+    ),
+    tag = "rooms"
+)]
+pub async fn list_relays(State(state): State<Arc<AppState>>) -> Json<Vec<Relay>> {
+    Json(state.minter.relays().cloned().collect())
 }
 
 #[utoipa::path(
@@ -87,8 +212,29 @@ pub async fn create_room(
 
     let scopes = validate_scopes(body.scopes.unwrap_or_default())?;
 
+    let (mine, total) = db::count_rooms(state.db.pool(), user_id).await?;
+    if state.config.max_rooms_per_user > 0 && mine >= state.config.max_rooms_per_user {
+        return Err(AppError::Forbidden(format!(
+            "you have created {mine} rooms, the most one account may create"
+        )));
+    }
+    if state.config.max_rooms > 0 && total >= state.config.max_rooms {
+        return Err(AppError::Forbidden(
+            "this server has reached its room limit".into(),
+        ));
+    }
+
     let visibility = body.visibility.unwrap_or(RoomVisibility::Public);
-    let room = db::create_room(state.db.pool(), name, ns, visibility, &scopes).await?;
+    let org = require_org(&state, body.org.as_deref()).await?;
+    let room = db::create_room(state.db.pool(), name, ns, visibility, &scopes, org, user_id)
+        .await
+        .map_err(|e| match &e {
+            sqlx::Error::Database(d) if d.is_unique_violation() => AppError::BadRequest(
+                "a room with this name or namespace prefix already exists in this organization"
+                    .into(),
+            ),
+            _ => AppError::Database(e),
+        })?;
 
     if let Err(e) = db::add_room_member(state.db.pool(), room.id, user_id, MemberRole::Admin).await
     {
@@ -113,7 +259,11 @@ pub async fn list_rooms(
 ) -> Result<Json<Vec<db::Room>>, AppError> {
     let limit = query.limit.unwrap_or(100).clamp(1, 1000);
     let offset = query.offset.unwrap_or(0).max(0);
-    let rooms = db::list_rooms(state.db.pool(), limit, offset).await?;
+    let org = match query.org.as_deref() {
+        Some(name) => Some(require_org(&state, Some(name)).await?),
+        None => None,
+    };
+    let rooms = db::list_rooms(state.db.pool(), limit, offset, org).await?;
     Ok(Json(rooms))
 }
 
@@ -256,6 +406,16 @@ fn is_valid_namespace(ns: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn org_names() {
+        for ok in ["acme", "a", "team-7", "0day"] {
+            assert!(is_valid_org_name(ok), "{ok}");
+        }
+        for bad in ["", "Acme", "-x", "a b", "a/b", &"x".repeat(49)] {
+            assert!(!is_valid_org_name(bad), "{bad}");
+        }
+    }
 
     fn scope(ns: &str, access: Option<ScopeAccess>) -> RoomScopeRequest {
         RoomScopeRequest {

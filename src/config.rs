@@ -28,9 +28,29 @@ pub struct Config {
     #[arg(long, env = "MOAT_C4M_ISSUER", default_value = "moat")]
     pub c4m_issuer: String,
 
-    /// Audience claim for minted C4M tokens.
+    /// Audience claim for minted C4M tokens when MOAT_RELAYS is unset.
     #[arg(long, env = "MOAT_C4M_AUDIENCE", default_value = "moq-relay")]
     pub c4m_audience: String,
+
+    /// Relays tokens are minted for, as comma-separated `name=profile:audience`
+    /// (profile `c4m-01` or `c4m-02`), e.g. `cloudflare=c4m-01:<relay uid>,moqx=c4m-02:moqx`.
+    /// A token request names its relay; the first is the default. Unset means one
+    /// relay, `default`, minting c4m-01 tokens for MOAT_C4M_AUDIENCE.
+    #[arg(long, env = "MOAT_RELAYS")]
+    pub relays: Option<String>,
+
+    /// Bearer token for operator-only endpoints (creating organizations). Unset
+    /// disables them. Generate with: openssl rand -hex 32
+    #[arg(long, env = "MOAT_ADMIN_TOKEN", hide_env_values = true)]
+    pub admin_token: Option<String>,
+
+    /// Rooms one user may create (0 = unlimited). Guests count too.
+    #[arg(long, env = "MOAT_MAX_ROOMS_PER_USER", default_value = "10")]
+    pub max_rooms_per_user: i64,
+
+    /// Rooms moat holds in total before refusing to create more (0 = unlimited).
+    #[arg(long, env = "MOAT_MAX_ROOMS", default_value = "1000")]
+    pub max_rooms: i64,
 
     /// Default token lifetime in seconds.
     #[arg(long, env = "MOAT_TOKEN_LIFETIME", default_value = "3600")]
