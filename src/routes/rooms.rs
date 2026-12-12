@@ -29,7 +29,7 @@ pub struct CreateRoomRequest {
     /// Namespace prefixes tokens for this room are scoped to. When omitted,
     /// tokens cover `namespace_prefix` only.
     pub scopes: Option<Vec<RoomScopeRequest>>,
-    /// Organization the room belongs to. Defaults to the default org.
+    /// Organization the room belongs to (required; must exist).
     pub org: Option<String>,
 }
 
@@ -49,37 +49,22 @@ pub struct ListRoomsQuery {
     pub limit: Option<i64>,
     /// Offset for pagination.
     pub offset: Option<i64>,
-    /// Only rooms of this organization (`default` for the default org). Omit to list all.
+    /// Only rooms of this organization. Omit to list all.
     pub org: Option<String>,
 }
 
-/// The org rooms belong to when none is named; stored as NULL.
-pub(crate) const DEFAULT_ORG: &str = "default";
-
-/// What a requested org is stored as: None for the default org. Other orgs
-/// must exist (POST /v2/orgs).
-pub(crate) async fn org_key<'a>(
+/// The org a request names, which must exist (POST /v2/orgs). Every room belongs to one.
+pub(crate) async fn require_org<'a>(
     state: &AppState,
     name: Option<&'a str>,
-) -> Result<Option<&'a str>, AppError> {
-    match name {
-        None | Some(DEFAULT_ORG) => Ok(None),
-        Some(name) => {
-            if db::get_org(state.db.pool(), name).await?.is_none() {
-                return Err(AppError::NotFound(format!(
-                    "organization {name:?} not found"
-                )));
-            }
-            Ok(Some(name))
-        }
+) -> Result<&'a str, AppError> {
+    let name = name.ok_or_else(|| AppError::BadRequest("org is required".into()))?;
+    if db::get_org(state.db.pool(), name).await?.is_none() {
+        return Err(AppError::NotFound(format!(
+            "organization {name:?} not found"
+        )));
     }
-}
-
-/// Fill in the default org's name for rooms stored without one.
-pub(crate) fn resolve_org(room: &mut db::Room) {
-    if room.org.is_none() {
-        room.org = Some(DEFAULT_ORG.into());
-    }
+    Ok(name)
 }
 
 /// Lowercase letters, digits and dashes, 1-48 long, starting with a letter or digit.
@@ -90,7 +75,6 @@ fn is_valid_org_name(name: &str) -> bool {
         && b[0].is_ascii_alphanumeric()
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
-        && name != DEFAULT_ORG
 }
 
 /// Operator-only endpoints take `Authorization: Bearer <MOAT_ADMIN_TOKEN>`.
@@ -134,7 +118,7 @@ pub struct CreateOrgRequest {
 #[utoipa::path(
     get,
     path = "/v2/orgs",
-    responses((status = 200, description = "Organizations; the default org is not listed", body = Vec<db::Org>)),
+    responses((status = 200, description = "Organizations", body = Vec<db::Org>)),
     tag = "rooms"
 )]
 pub async fn list_orgs(State(state): State<Arc<AppState>>) -> Result<Json<Vec<db::Org>>, AppError> {
@@ -163,8 +147,7 @@ pub async fn create_org(
     let name = body.name.trim();
     if !is_valid_org_name(name) {
         return Err(AppError::BadRequest(
-            "organization names are 1-48 lowercase letters, digits or dashes, and not \"default\""
-                .into(),
+            "organization names are 1-48 lowercase letters, digits or dashes".into(),
         ));
     }
     let org = db::create_org(state.db.pool(), name)
@@ -242,8 +225,8 @@ pub async fn create_room(
     }
 
     let visibility = body.visibility.unwrap_or(RoomVisibility::Public);
-    let org = org_key(&state, body.org.as_deref()).await?;
-    let mut room = db::create_room(state.db.pool(), name, ns, visibility, &scopes, org, user_id)
+    let org = require_org(&state, body.org.as_deref()).await?;
+    let room = db::create_room(state.db.pool(), name, ns, visibility, &scopes, org, user_id)
         .await
         .map_err(|e| match &e {
             sqlx::Error::Database(d) if d.is_unique_violation() => AppError::BadRequest(
@@ -252,7 +235,6 @@ pub async fn create_room(
             ),
             _ => AppError::Database(e),
         })?;
-    resolve_org(&mut room);
 
     if let Err(e) = db::add_room_member(state.db.pool(), room.id, user_id, MemberRole::Admin).await
     {
@@ -278,13 +260,10 @@ pub async fn list_rooms(
     let limit = query.limit.unwrap_or(100).clamp(1, 1000);
     let offset = query.offset.unwrap_or(0).max(0);
     let org = match query.org.as_deref() {
-        Some(name) => Some(org_key(&state, Some(name)).await?),
+        Some(name) => Some(require_org(&state, Some(name)).await?),
         None => None,
     };
-    let mut rooms = db::list_rooms(state.db.pool(), limit, offset, org).await?;
-    for room in &mut rooms {
-        resolve_org(room);
-    }
+    let rooms = db::list_rooms(state.db.pool(), limit, offset, org).await?;
     Ok(Json(rooms))
 }
 
@@ -302,10 +281,9 @@ pub async fn get_room(
     State(state): State<Arc<AppState>>,
     Path(room_id): Path<Uuid>,
 ) -> Result<Json<db::Room>, AppError> {
-    let mut room = db::get_room_by_id(state.db.pool(), room_id)
+    let room = db::get_room_by_id(state.db.pool(), room_id)
         .await?
         .ok_or_else(|| AppError::NotFound("room not found".into()))?;
-    resolve_org(&mut room);
     Ok(Json(room))
 }
 
@@ -434,7 +412,7 @@ mod tests {
         for ok in ["acme", "a", "team-7", "0day"] {
             assert!(is_valid_org_name(ok), "{ok}");
         }
-        for bad in ["", "Acme", "-x", "a b", "a/b", "default", &"x".repeat(49)] {
+        for bad in ["", "Acme", "-x", "a b", "a/b", &"x".repeat(49)] {
             assert!(!is_valid_org_name(bad), "{bad}");
         }
     }

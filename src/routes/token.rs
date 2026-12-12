@@ -35,7 +35,7 @@ pub struct MintTokenRequest {
     /// mismatch is refused rather than minted.
     #[schema(value_type = Option<String>)]
     pub profile: Option<TokenProfile>,
-    /// Organization to look `room_id` up in when it is a room name. Defaults to the default org.
+    /// Organization to look `room_id` up in when it is a room name.
     pub org: Option<String>,
 }
 
@@ -153,7 +153,7 @@ pub struct AnonTokenRequest {
     /// mismatch is refused rather than minted.
     #[schema(value_type = Option<String>)]
     pub profile: Option<TokenProfile>,
-    /// Organization to look `room_id` up in when it is a room name. Defaults to the default org.
+    /// Organization to look `room_id` up in when it is a room name.
     pub org: Option<String>,
 }
 
@@ -338,7 +338,7 @@ fn effective_scopes(room: &db::Room) -> Vec<RoomScope> {
     }
 }
 
-/// Look up a room by UUID, or by name within `org` (default org if None).
+/// Look up a room by UUID, or by name within `org` (required for names).
 async fn get_room_by_id_or_name(
     state: &AppState,
     id_or_name: &str,
@@ -348,7 +348,7 @@ async fn get_room_by_id_or_name(
     let room = if let Ok(room_id) = Uuid::parse_str(id_or_name) {
         db::get_room_by_id(pool, room_id).await?
     } else {
-        let org = crate::routes::rooms::org_key(state, org).await?;
+        let org = crate::routes::rooms::require_org(state, org).await?;
         db::get_room_by_name(pool, id_or_name, org).await?
     };
     room.ok_or_else(|| AppError::NotFound("room not found".into()))
@@ -491,7 +491,7 @@ mod tests {
             name: "r".into(),
             namespace_prefix: "app/r".into(),
             visibility: RoomVisibility::Public,
-            org: None,
+            org: "acme".into(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
             scopes,

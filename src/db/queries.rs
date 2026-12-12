@@ -52,7 +52,7 @@ pub async fn create_room(
     namespace_prefix: &str,
     visibility: super::RoomVisibility,
     scopes: &[RoomScope],
-    org: Option<&str>,
+    org: &str,
     created_by: Uuid,
 ) -> Result<Room, sqlx::Error> {
     let mut tx = pool.begin().await?;
@@ -130,29 +130,26 @@ pub async fn get_room_by_id(pool: &PgPool, room_id: Uuid) -> Result<Option<Room>
     with_scopes(pool, room).await
 }
 
-/// Room names are unique per org; `org` None is the default org.
+/// Room names are unique per org.
 pub async fn get_room_by_name(
     pool: &PgPool,
     name: &str,
-    org: Option<&str>,
+    org: &str,
 ) -> Result<Option<Room>, sqlx::Error> {
-    let room = sqlx::query_as::<_, Room>(
-        "SELECT * FROM rooms WHERE name = $1 AND org IS NOT DISTINCT FROM $2",
-    )
-    .bind(name)
-    .bind(org)
-    .fetch_optional(pool)
-    .await?;
+    let room = sqlx::query_as::<_, Room>("SELECT * FROM rooms WHERE name = $1 AND org = $2")
+        .bind(name)
+        .bind(org)
+        .fetch_optional(pool)
+        .await?;
     with_scopes(pool, room).await
 }
 
-/// List rooms, optionally only one org's: `Some(None)` is the default org
-/// (stored as NULL), `Some(Some(name))` another one.
+/// List rooms, optionally only one org's.
 pub async fn list_rooms(
     pool: &PgPool,
     limit: i64,
     offset: i64,
-    org: Option<Option<&str>>,
+    org: Option<&str>,
 ) -> Result<Vec<Room>, sqlx::Error> {
     let mut rooms = match org {
         None => {
@@ -164,7 +161,7 @@ pub async fn list_rooms(
         }
         Some(org) => {
             sqlx::query_as::<_, Room>(
-                "SELECT * FROM rooms WHERE org IS NOT DISTINCT FROM $3 ORDER BY name LIMIT $1 OFFSET $2",
+                "SELECT * FROM rooms WHERE org = $3 ORDER BY name LIMIT $1 OFFSET $2",
             )
             .bind(limit)
             .bind(offset)

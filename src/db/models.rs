@@ -35,9 +35,8 @@ pub struct Room {
     pub name: String,
     pub namespace_prefix: String,
     pub visibility: RoomVisibility,
-    /// Organization the room belongs to. Stored as NULL for the default org;
-    /// API responses always carry the resolved name.
-    pub org: Option<String>,
+    /// Organization the room belongs to.
+    pub org: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Namespace scopes minted into tokens for this room. Empty means the
