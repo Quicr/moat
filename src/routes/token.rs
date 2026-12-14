@@ -74,6 +74,23 @@ pub struct MintTokenRequest {
     pub profile: Option<TokenProfile>,
     /// Organization to look `room_id` up in when it is a room name.
     pub org: Option<String>,
+    /// A shorter lifetime for this token, in seconds: at least
+    /// [`MIN_TOKEN_LIFETIME_SECS`], and capped at the server's default.
+    pub lifetime_secs: Option<u64>,
+}
+
+/// Shortest lifetime a client may ask for.
+pub const MIN_TOKEN_LIFETIME_SECS: u64 = 10;
+
+/// The lifetime to mint with: the server default, or a shorter one the client asked for.
+fn token_lifetime(requested: Option<u64>, default: u64) -> Result<u64, AppError> {
+    match requested {
+        None => Ok(default),
+        Some(secs) if secs < MIN_TOKEN_LIFETIME_SECS => Err(AppError::BadRequest(format!(
+            "lifetime_secs must be at least {MIN_TOKEN_LIFETIME_SECS}"
+        ))),
+        Some(secs) => Ok(secs.min(default)),
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -155,6 +172,7 @@ pub async fn mint_token(
     };
 
     let token_role = resolve_role(body.role, member_role)?;
+    let lifetime = token_lifetime(body.lifetime_secs, state.config.token_lifetime_secs)?;
 
     let (minted, scopes, relay) = mint_for_room(
         &state,
@@ -163,6 +181,7 @@ pub async fn mint_token(
         token_role,
         body.relay.as_deref(),
         body.profile,
+        lifetime,
     )?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
 
@@ -279,6 +298,7 @@ pub async fn mint_anonymous(
         token_role,
         body.relay.as_deref(),
         body.profile,
+        state.config.token_lifetime_secs,
     )?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
 
@@ -307,6 +327,7 @@ fn mint_for_room(
     role: TokenRole,
     relay: Option<&str>,
     profile: Option<TokenProfile>,
+    lifetime_secs: u64,
 ) -> Result<(MintedToken, Vec<GrantedScope>, String), AppError> {
     let relay = match relay {
         Some(name) => state
@@ -343,7 +364,7 @@ fn mint_for_room(
             subject,
             scopes: &mint_scopes,
             role,
-            lifetime_secs: state.config.token_lifetime_secs,
+            lifetime_secs,
         },
         &relay.name,
     )?;
@@ -439,6 +460,39 @@ fn scope_actions(publish: bool, subscribe: bool) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::db::MemberRole;
+
+    // --- token_lifetime tests ---
+
+    #[test]
+    fn lifetime_defaults_to_the_server_default() {
+        assert_eq!(token_lifetime(None, 3600).unwrap(), 3600);
+    }
+
+    #[test]
+    fn lifetime_can_be_shortened() {
+        assert_eq!(token_lifetime(Some(30), 3600).unwrap(), 30);
+        assert_eq!(
+            token_lifetime(Some(MIN_TOKEN_LIFETIME_SECS), 3600).unwrap(),
+            MIN_TOKEN_LIFETIME_SECS
+        );
+    }
+
+    #[test]
+    fn lifetime_is_capped_at_the_server_default() {
+        assert_eq!(token_lifetime(Some(86_400), 3600).unwrap(), 3600);
+    }
+
+    #[test]
+    fn lifetime_below_the_minimum_is_refused() {
+        assert!(matches!(
+            token_lifetime(Some(5), 3600),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            token_lifetime(Some(0), 3600),
+            Err(AppError::BadRequest(_))
+        ));
+    }
 
     // --- resolve_role tests ---
 
