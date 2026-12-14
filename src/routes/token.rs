@@ -74,6 +74,33 @@ pub struct MintTokenRequest {
     pub profile: Option<TokenProfile>,
     /// Organization to look `room_id` up in when it is a room name.
     pub org: Option<String>,
+    /// A shorter lifetime for this token, in seconds: at least
+    /// [`MIN_TOKEN_LIFETIME_SECS`], and capped at the server's default.
+    pub lifetime_secs: Option<u64>,
+    /// Add `moqt-reval` with this interval in seconds (c4m-02 relays only), so the
+    /// relay ends the actions this token authorized when it expires, not only new
+    /// requests. The relay sets its own minimum (moqx: 10 s by default).
+    pub reval_secs: Option<u64>,
+}
+
+/// How long a minted token lasts, and whether the relay revalidates it.
+struct Timing {
+    lifetime_secs: u64,
+    reval_secs: Option<u64>,
+}
+
+/// Shortest lifetime a client may ask for.
+pub const MIN_TOKEN_LIFETIME_SECS: u64 = 10;
+
+/// The lifetime to mint with: the server default, or a shorter one the client asked for.
+fn token_lifetime(requested: Option<u64>, default: u64) -> Result<u64, AppError> {
+    match requested {
+        None => Ok(default),
+        Some(secs) if secs < MIN_TOKEN_LIFETIME_SECS => Err(AppError::BadRequest(format!(
+            "lifetime_secs must be at least {MIN_TOKEN_LIFETIME_SECS}"
+        ))),
+        Some(secs) => Ok(secs.min(default)),
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -155,6 +182,7 @@ pub async fn mint_token(
     };
 
     let token_role = resolve_role(body.role, member_role)?;
+    let lifetime = token_lifetime(body.lifetime_secs, state.config.token_lifetime_secs)?;
 
     let (minted, scopes, relay) = mint_for_room(
         &state,
@@ -163,6 +191,10 @@ pub async fn mint_token(
         token_role,
         body.relay.as_deref(),
         body.profile,
+        Timing {
+            lifetime_secs: lifetime,
+            reval_secs: body.reval_secs,
+        },
     )?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
 
@@ -279,6 +311,10 @@ pub async fn mint_anonymous(
         token_role,
         body.relay.as_deref(),
         body.profile,
+        Timing {
+            lifetime_secs: state.config.token_lifetime_secs,
+            reval_secs: None,
+        },
     )?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
 
@@ -307,6 +343,7 @@ fn mint_for_room(
     role: TokenRole,
     relay: Option<&str>,
     profile: Option<TokenProfile>,
+    timing: Timing,
 ) -> Result<(MintedToken, Vec<GrantedScope>, String), AppError> {
     let relay = match relay {
         Some(name) => state
@@ -328,6 +365,12 @@ fn mint_for_room(
             )));
         }
     }
+    if timing.reval_secs.is_some() && relay.profile != TokenProfile::C4m02 {
+        return Err(AppError::BadRequest(format!(
+            "relay {:?} verifies {} tokens, which carry no moqt-reval",
+            relay.name, relay.profile
+        )));
+    }
     let room_scopes = effective_scopes(room);
     let mint_scopes: Vec<MintScope> = room_scopes
         .iter()
@@ -343,7 +386,8 @@ fn mint_for_room(
             subject,
             scopes: &mint_scopes,
             role,
-            lifetime_secs: state.config.token_lifetime_secs,
+            lifetime_secs: timing.lifetime_secs,
+            reval_secs: timing.reval_secs,
         },
         &relay.name,
     )?;
@@ -439,6 +483,39 @@ fn scope_actions(publish: bool, subscribe: bool) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::db::MemberRole;
+
+    // --- token_lifetime tests ---
+
+    #[test]
+    fn lifetime_defaults_to_the_server_default() {
+        assert_eq!(token_lifetime(None, 3600).unwrap(), 3600);
+    }
+
+    #[test]
+    fn lifetime_can_be_shortened() {
+        assert_eq!(token_lifetime(Some(30), 3600).unwrap(), 30);
+        assert_eq!(
+            token_lifetime(Some(MIN_TOKEN_LIFETIME_SECS), 3600).unwrap(),
+            MIN_TOKEN_LIFETIME_SECS
+        );
+    }
+
+    #[test]
+    fn lifetime_is_capped_at_the_server_default() {
+        assert_eq!(token_lifetime(Some(86_400), 3600).unwrap(), 3600);
+    }
+
+    #[test]
+    fn lifetime_below_the_minimum_is_refused() {
+        assert!(matches!(
+            token_lifetime(Some(5), 3600),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            token_lifetime(Some(0), 3600),
+            Err(AppError::BadRequest(_))
+        ));
+    }
 
     // --- resolve_role tests ---
 
