@@ -116,6 +116,9 @@ pub struct MintRequest<'a> {
     pub scopes: &'a [MintScope<'a>],
     pub role: TokenRole,
     pub lifetime_secs: u64,
+    /// `moqt-reval` interval in seconds (c4m-02 only). The relay then also ends
+    /// actions the token authorized, not just new requests, once it expires.
+    pub reval_secs: Option<u64>,
 }
 
 /// One namespace prefix to authorize, and which sides of it the room allows.

@@ -49,6 +49,10 @@ impl C4mMinter {
 
 impl TokenMinter for C4mMinter {
     fn mint(&self, request: &MintRequest) -> anyhow::Result<MintedToken> {
+        anyhow::ensure!(
+            request.reval_secs.is_none(),
+            "moqt-reval is only minted in c4m-02 tokens"
+        );
         let lifetime = if request.lifetime_secs > 0 {
             request.lifetime_secs
         } else {
@@ -135,6 +139,7 @@ mod tests {
                 scopes: &scopes,
                 role: TokenRole::Publisher,
                 lifetime_secs: 300,
+                reval_secs: None,
             })
             .unwrap();
 
@@ -154,6 +159,7 @@ mod tests {
                 scopes: &scopes,
                 role: TokenRole::Publisher,
                 lifetime_secs: 60,
+                reval_secs: None,
             })
             .unwrap();
 
@@ -195,6 +201,7 @@ mod tests {
                 scopes: &scopes,
                 role: TokenRole::PubSub,
                 lifetime_secs: 60,
+                reval_secs: None,
             })
             .unwrap();
 
@@ -244,6 +251,7 @@ mod tests {
                 scopes: &scopes,
                 role: TokenRole::Publisher,
                 lifetime_secs: 60,
+                reval_secs: None,
             })
             .unwrap();
 
@@ -294,6 +302,7 @@ mod tests {
                 scopes: &scopes,
                 role: TokenRole::Subscriber,
                 lifetime_secs: 0,
+                reval_secs: None,
             })
             .unwrap();
 
@@ -312,6 +321,7 @@ mod tests {
                 scopes: &scopes,
                 role: TokenRole::PubSub,
                 lifetime_secs: 60,
+                reval_secs: None,
             })
             .unwrap();
 
@@ -393,6 +403,7 @@ mod tests {
                 scopes,
                 role,
                 lifetime_secs: 60,
+                reval_secs: None,
             })
             .unwrap();
         scope_count(&result.token)

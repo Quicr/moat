@@ -77,6 +77,16 @@ pub struct MintTokenRequest {
     /// A shorter lifetime for this token, in seconds: at least
     /// [`MIN_TOKEN_LIFETIME_SECS`], and capped at the server's default.
     pub lifetime_secs: Option<u64>,
+    /// Add `moqt-reval` with this interval in seconds (c4m-02 relays only), so the
+    /// relay ends the actions this token authorized when it expires, not only new
+    /// requests. The relay sets its own minimum (moqx: 10 s by default).
+    pub reval_secs: Option<u64>,
+}
+
+/// How long a minted token lasts, and whether the relay revalidates it.
+struct Timing {
+    lifetime_secs: u64,
+    reval_secs: Option<u64>,
 }
 
 /// Shortest lifetime a client may ask for.
@@ -181,7 +191,10 @@ pub async fn mint_token(
         token_role,
         body.relay.as_deref(),
         body.profile,
-        lifetime,
+        Timing {
+            lifetime_secs: lifetime,
+            reval_secs: body.reval_secs,
+        },
     )?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
 
@@ -298,7 +311,10 @@ pub async fn mint_anonymous(
         token_role,
         body.relay.as_deref(),
         body.profile,
-        state.config.token_lifetime_secs,
+        Timing {
+            lifetime_secs: state.config.token_lifetime_secs,
+            reval_secs: None,
+        },
     )?;
     let expires_at = Utc::now().timestamp() as u64 + minted.expires_in;
 
@@ -327,7 +343,7 @@ fn mint_for_room(
     role: TokenRole,
     relay: Option<&str>,
     profile: Option<TokenProfile>,
-    lifetime_secs: u64,
+    timing: Timing,
 ) -> Result<(MintedToken, Vec<GrantedScope>, String), AppError> {
     let relay = match relay {
         Some(name) => state
@@ -349,6 +365,12 @@ fn mint_for_room(
             )));
         }
     }
+    if timing.reval_secs.is_some() && relay.profile != TokenProfile::C4m02 {
+        return Err(AppError::BadRequest(format!(
+            "relay {:?} verifies {} tokens, which carry no moqt-reval",
+            relay.name, relay.profile
+        )));
+    }
     let room_scopes = effective_scopes(room);
     let mint_scopes: Vec<MintScope> = room_scopes
         .iter()
@@ -364,7 +386,8 @@ fn mint_for_room(
             subject,
             scopes: &mint_scopes,
             role,
-            lifetime_secs,
+            lifetime_secs: timing.lifetime_secs,
+            reval_secs: timing.reval_secs,
         },
         &relay.name,
     )?;

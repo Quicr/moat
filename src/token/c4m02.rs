@@ -25,6 +25,8 @@ use super::{MintRequest, MintedToken, TokenMinter};
 
 /// Private-use claim label for `moqt` (draft-ietf-moq-c4m-02 Appendix).
 pub const CLAIM_MOQT: i64 = -65537;
+/// `moqt-reval` claim label: draft-02's private-use placeholder, as catapult reads it.
+pub const CLAIM_MOQT_REVAL: i64 = -65538;
 
 /// Token type 1 (CAT) in SETUP AUTHORIZATION_TOKEN, unchanged from c4m-01.
 const C4M_TOKEN_TYPE: u64 = 1;
@@ -125,7 +127,7 @@ impl TokenMinter for C4m02Minter {
             }
         }
 
-        let claims = Value::Map(vec![
+        let mut claims = vec![
             (int(1), Value::Text(self.issuer.clone())),
             (int(2), Value::Text(request.subject.to_string())),
             (int(3), Value::Text(self.audience.clone())),
@@ -135,7 +137,11 @@ impl TokenMinter for C4m02Minter {
                 int(CLAIM_MOQT),
                 Value::Map(vec![(int(0), Value::Array(scopes))]),
             ),
-        ]);
+        ];
+        if let Some(reval) = request.reval_secs {
+            claims.push((int(CLAIM_MOQT_REVAL), int(reval as i64)));
+        }
+        let claims = Value::Map(claims);
         let payload = to_cbor(&claims)?;
         let protected = to_cbor(&Value::Map(vec![
             (int(1), int(-7)),
@@ -192,6 +198,10 @@ mod tests {
     }
 
     fn mint(role: TokenRole) -> (Vec<Value>, VerifyingKey) {
+        mint_with(role, None)
+    }
+
+    fn mint_with(role: TokenRole, reval_secs: Option<u64>) -> (Vec<Value>, VerifyingKey) {
         let (pem, vk) = key_pem();
         let minter = C4m02Minter::new(&pem, "moat".into(), "moqx".into(), 3600).unwrap();
         let scopes = [MintScope::pubsub(vec![b"studio", b"room1"])];
@@ -201,6 +211,7 @@ mod tests {
                 scopes: &scopes,
                 role,
                 lifetime_secs: 300,
+                reval_secs,
             })
             .unwrap();
         assert_eq!(minted.token_type, 1);
@@ -284,6 +295,22 @@ mod tests {
                 Value::Array(vec![actions(SUBSCRIBER_ACTIONS), ns]),
             ]
         );
+    }
+
+    fn payload(items: &[Value]) -> Value {
+        ciborium::de::from_reader(&items[2].as_bytes().unwrap()[..]).unwrap()
+    }
+
+    #[test]
+    fn moqt_reval_is_set_only_when_asked() {
+        let (items, _) = mint_with(TokenRole::Publisher, Some(30));
+        assert_eq!(claim(&payload(&items), CLAIM_MOQT_REVAL), &int(30));
+
+        let (items, _) = mint(TokenRole::Publisher);
+        let Value::Map(entries) = payload(&items) else {
+            panic!("payload is not a map")
+        };
+        assert!(!entries.iter().any(|(k, _)| *k == int(CLAIM_MOQT_REVAL)));
     }
 
     #[test]
